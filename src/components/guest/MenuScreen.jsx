@@ -445,9 +445,11 @@ export default function MenuScreen({ tableNumber, eventData, cart, addToCart, re
       <div className="ss-dish" data-dish={item.name}
         style={{ background:'#fff', borderRadius:14, overflow:'hidden', display:'flex', flexDirection:'column',
           boxShadow:'0 1px 3px rgba(0,0,0,0.08)', border: qty > 0 ? '2px solid #E8890C' : '1px solid #EDEDED', minWidth:0 }}>
-        <div style={{ position:'relative', height:'clamp(110px, min(22vw, 21vh), 180px)', background:'linear-gradient(135deg,#F7F4FB,#E8E0F0)', flexShrink:0 }}>
+        {/* The photo band: about a quarter shorter than before (v2.18.1), so more dishes fit
+            on the screen; a touch more colour and contrast makes food photos look richer. */}
+        <div style={{ position:'relative', height:'clamp(88px, min(16.5vw, 16vh), 136px)', background:'linear-gradient(135deg,#F7F4FB,#E8E0F0)', flexShrink:0, overflow:'hidden' }}>
           {item.photo_url
-            ? <img src={item.photo_url} alt={item.name} loading="lazy" decoding="async" style={{ width:'100%', height:'100%', objectFit:'cover', display:'block' }} onError={e=>e.target.style.display='none'} />
+            ? <img src={item.photo_url} alt={item.name} loading="lazy" decoding="async" style={{ width:'100%', height:'100%', objectFit:'cover', objectPosition:'center', display:'block', filter:'saturate(1.08) contrast(1.04)' }} onError={e=>e.target.style.display='none'} />
             : <div style={{ width:'100%', height:'100%', display:'flex', alignItems:'center', justifyContent:'center', fontSize:40 }}>🍽️</div>
           }
           {item.is_live_counter && <span style={{ position:'absolute', top:8, left:8, fontSize:10, color:'#92400E', fontWeight:800, background:'#FEF3C7', padding:'2px 8px', borderRadius:999 }}>⏱ <Bi en="Live counter">Live counter</Bi></span>}
