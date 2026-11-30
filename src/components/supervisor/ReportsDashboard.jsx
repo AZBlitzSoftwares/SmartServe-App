@@ -129,8 +129,31 @@ ${data.fb.length>0?'<h2>Guest Feedback</h2><table><tr><th>Name</th><th>Rating</t
       .eq('event_id', selectedEventId)
       .order('created_at', { ascending: true })
 
+    // One KOT per course / category: part of an order can be delivered and part
+    // cancelled, so each dish line also gets its own KOT's number and status
+    // (the order's Status alone said "delivered" for dishes that were cancelled).
+    const kots = []
+    for (let from = 0; from < 20000; from += 1000) {
+      const { data: page, error } = await supabase.from('kots')
+        .select('order_id,kot_no,status,items,waiter_label,delivered_at,created_at')
+        .eq('event_id', selectedEventId).eq('kind', 'order')
+        .order('created_at', { ascending: true }).range(from, from + 999)
+      if (error || !page?.length) break
+      kots.push(...page)
+      if (page.length < 1000) break
+    }
+    const kotsByOrder = {}
+    kots.forEach(k => { (kotsByOrder[k.order_id] = kotsByOrder[k.order_id] || []).push(k) })
+    const kotFor = (orderId, dish) => {
+      const list = kotsByOrder[orderId] || []
+      const has = k => (Array.isArray(k.items) ? k.items : []).some(i => String(i?.name || '').replace(/ \[LIVE\]$/, '') === dish)
+      // a KOT the desk worked on comes before one still open
+      return list.find(k => has(k) && k.status !== 'open') || list.find(has) || null
+    }
+    const fmt = t => t ? new Date(t).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hour12:true}) : ''
+
     // Qty = still coming / served; Cancelled Qty = dishes cancelled from the order (guest, captain or desk)
-    const rows = [['Order ID','Table No','Captain','Waiter','Status','Item Name','Veg/Non-Veg','Live Counter','Qty','Cancelled Qty','Cancelled By','Order Time','Delivered Time','Duration (mins)']]
+    const rows = [['Order ID','Table No','Captain','Waiter','Status','Item Name','Veg/Non-Veg','Live Counter','Qty','Cancelled Qty','Cancelled By','Order Time','Delivered Time','Duration (mins)','KOT No','Dish Status','KOT Waiter','KOT Delivered Time']]
     ;(orders||[]).forEach(o => {
       const tableNum = o.tables?.table_number || ''
       const waiter = o.waiters?.name || ''
@@ -141,6 +164,7 @@ ${data.fb.length>0?'<h2>Guest Feedback</h2><table><tr><th>Name</th><th>Rating</t
       const orderId = '#'+o.id.slice(-6).toUpperCase()
       if (o.order_items?.length) {
         o.order_items.forEach(oi => {
+          const k = kotFor(o.id, oi.menu_items?.name || '')
           rows.push([
             orderId, tableNum, captain, waiter, o.status,
             oi.menu_items?.name||'',
@@ -149,11 +173,14 @@ ${data.fb.length>0?'<h2>Guest Feedback</h2><table><tr><th>Name</th><th>Rating</t
             oi.quantity,
             oi.cancelled_qty || 0,
             oi.cancelled_qty ? (oi.cancelled_by || '') : '',
-            orderTime, deliveredTime, duration
+            orderTime, deliveredTime, duration,
+            // a dish cancelled in full (v2.19) is cancelled whatever its KOT or order says
+            k?.kot_no || '', (!oi.quantity && oi.cancelled_qty && o.status !== 'cancelled') ? 'cancelled' : (k?.status || o.status),
+            k?.waiter_label || '', fmt(k?.delivered_at)
           ])
         })
       } else {
-        rows.push([orderId, tableNum, captain, waiter, o.status, '', '', '', '', '', '', orderTime, deliveredTime, duration])
+        rows.push([orderId, tableNum, captain, waiter, o.status, '', '', '', '', '', '', orderTime, deliveredTime, duration, '', o.status, '', ''])
       }
     })
 

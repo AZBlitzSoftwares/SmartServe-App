@@ -202,7 +202,7 @@ const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, wi
   )
 })
 
-const BUILD_VERSION = 'v2.19.1 \u00B7 2026-12-02'
+const BUILD_VERSION = 'v2.19.2 \u00B7 2026-12-02'
 // this device's Live Orders tab (new / assigned)
 const LIVE_TAB_KEY = 'ss_live_tab'
 

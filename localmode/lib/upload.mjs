@@ -164,7 +164,9 @@ class CloudApi {
     try {
       res = await fetch(this.base + pathq, {
         method,
-        headers: { apikey: this.key, Authorization: `Bearer ${this.key}`, 'Content-Type': 'application/json', ...(prefer ? { Prefer: prefer } : {}) },
+        // x-ss-upload: the cloud's KOT trigger makes no KOTs for uploaded dishes
+        // (the laptop's own KOTs follow them); db/2026-11-30_upload_kots_and_kot_numbers.sql
+        headers: { apikey: this.key, Authorization: `Bearer ${this.key}`, 'Content-Type': 'application/json', 'x-ss-upload': '1', ...(prefer ? { Prefer: prefer } : {}) },
         body,
         signal: AbortSignal.timeout(timeoutMs),
       })
