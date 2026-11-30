@@ -35,7 +35,9 @@ export function printKotWindow(order, isHelp, eventName, opts = {}) {
   // at the top AND at the bottom of the slip. Help slips keep their layout.
   const idLabel = order.kotNo ? 'KOT NO.' : isHelp ? '' : 'ORDER NO.'
   const idNum = order.kotNo || (isHelp ? '' : orderId.slice(1))
-  const idBox = idLabel ? `<div class="kot-no-box"><div class="kot-no-label">${idLabel}</div><div class="kot-no-num">${idNum}</div></div>` : ''
+  // 40pt fits CH-1023 on 80 mm paper; longer numbers (CH-10234, ABCD-99999) step down
+  const idPt = String(idNum).length <= 7 ? 40 : String(idNum).length <= 9 ? 32 : 26
+  const idBox = idLabel ? `<div class="kot-no-box"><div class="kot-no-label">${idLabel}</div><div class="kot-no-num" style="font-size:${idPt}pt">${idNum}</div></div>` : ''
   const d = new Date(order.created_at)
   const dateStr = d.toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})
   const timeStr = d.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',hour12:true})
