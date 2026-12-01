@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { supabase } from '../../lib/supabase'
 import { Loc, Bi } from '../MenuLang'
 import { useLocal } from '../menuLangCtx'
+import { splitLines, byDish } from '../../lib/itemCancel'
 
 function mapStatus(raw) {
   if (!raw) return { label:'Order Received', color:'#D97706' }
@@ -27,7 +28,7 @@ export default function OrderHistory({ tableData, eventData, onClose, addToCart,
     if (!tableData?.id || !eventData?.id) { setLoading(false); return }
     try {
       const { data, error: err } = await supabase
-        .from('orders').select('*, order_items(quantity, menu_items(id, name))')
+        .from('orders').select('*, order_items(*, menu_items(id, name))')
         .eq('table_id', tableData.id).eq('event_id', eventData.id)
         .order('created_at', { ascending: false })
       if (err) setError(true)
@@ -43,7 +44,8 @@ export default function OrderHistory({ tableData, eventData, onClose, addToCart,
     if (busyId) return
     setBusyId(order.id); setNotice(null)
     try {
-      const lines = (order.order_items || []).filter(oi => oi.menu_items?.id)
+      // only what came / is coming: dishes cancelled from the order are not ordered again
+      const lines = splitLines(order.order_items, order.status).live.filter(oi => oi.menu_items?.id)
       if (!lines.length) {
         setNotice({ type:'error', text:'This order cannot be reordered.' })
         setBusyId(null); return
@@ -144,12 +146,24 @@ export default function OrderHistory({ tableData, eventData, onClose, addToCart,
                 <div style={{ fontSize:13, color:'#888', fontWeight:600 }}>{new Date(order.created_at).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' })}</div>
                 <div style={{ background:st.color+'20', color:st.color, fontSize:12, fontWeight:700, padding:'3px 10px', borderRadius:999 }}>{st.label}</div>
               </div>
-              {order.order_items?.map((oi, i) => (
-                <div key={i} style={{ display:'flex', justifyContent:'space-between', fontSize:13, padding:'4px 0', borderBottom:'1px solid #EDEDED' }}>
-                  <span style={{ fontWeight:600 }}>{oi.menu_items?.name}<Loc text={L.byName(oi.menu_items?.name)} block style={{ fontSize:13, color:'#7A4A00', fontWeight:700 }} /></span>
-                  <span style={{ color:'#888' }}>x{oi.quantity}</span>
-                </div>
-              ))}
+              {(() => {
+                // still coming / served, then the dishes cancelled from it (struck through)
+                const { live, cut } = splitLines(order.order_items, order.status)
+                return <>
+                  {live.sort(byDish).map((oi, i) => (
+                    <div key={i} style={{ display:'flex', justifyContent:'space-between', fontSize:13, padding:'4px 0', borderBottom:'1px solid #EDEDED' }}>
+                      <span style={{ fontWeight:600 }}>{oi.menu_items?.name}<Loc text={L.byName(oi.menu_items?.name)} block style={{ fontSize:13, color:'#7A4A00', fontWeight:700 }} /></span>
+                      <span style={{ color:'#888' }}>x{oi.quantity}</span>
+                    </div>
+                  ))}
+                  {cut.sort(byDish).map((oi, i) => (
+                    <div key={'c' + i} style={{ display:'flex', justifyContent:'space-between', fontSize:13, padding:'4px 0', borderBottom:'1px solid #EDEDED', color:'#9CA3AF' }}>
+                      <span style={{ fontWeight:600, textDecoration:'line-through' }}>{oi.menu_items?.name}<Loc text={L.byName(oi.menu_items?.name)} block style={{ fontSize:13, fontWeight:700 }} /></span>
+                      <span style={{ color:'#DC2626', fontWeight:700, whiteSpace:'nowrap' }}><Bi en="Cancelled">Cancelled</Bi> x{oi.quantity}</span>
+                    </div>
+                  ))}
+                </>
+              })()}
               {addToCart && (
                 <button onClick={() => reorder(order)} disabled={busyId === order.id}
                   style={{ marginTop:12, width:'100%', background: busyId===order.id ? '#B0741C' : '#E8890C',

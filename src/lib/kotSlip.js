@@ -12,6 +12,11 @@
    Returns false when the window was blocked, true otherwise. */
 export function printKotWindow(order, isHelp, eventName, opts = {}) {
   eventName = eventName || 'Event'
+  // only what is still coming: a dish cancelled in full keeps its line with quantity 0
+  // (db/2026-12-01_item_cancel.sql); help lines may have no quantity at all
+  if (!isHelp && Array.isArray(order?.order_items) && order.order_items.some(i => i && i.quantity === 0)) {
+    order = { ...order, order_items: order.order_items.filter(i => i && i.quantity !== 0) }
+  }
   const tableNum = order.tables?.table_number || '?'
   const waiterName = order.waiters?.name || (order.waiter_id ? 'Assigned' : 'Unassigned')
   // Empty on a self-service event, which is what keeps the slip layout

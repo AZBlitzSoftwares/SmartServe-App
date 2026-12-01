@@ -2,6 +2,8 @@ import { useState, useEffect } from 'react'
 import { supabase } from '../../lib/supabase'
 import { Loc, Bi } from '../MenuLang'
 import { useLocal } from '../menuLangCtx'
+import ItemCancelSheet from './ItemCancelSheet'
+import { splitLines, liveCount, byDish } from '../../lib/itemCancel'
 
 function mapStatus(raw) {
   if (!raw) return 'placed'
@@ -82,7 +84,10 @@ function OrderCard({ order, onCancel, now }) {
     : ['placed','on_the_way','delivered']
   const currentIdx = statuses.indexOf(status)
   const orderId = order?.id ? '#' + String(order.id).slice(-6).toUpperCase() : '#------'
-  const items = Array.isArray(order?.order_items) ? order.order_items : []
+  // still coming, and the dishes cancelled from it (struck through)
+  const { live: items, cut } = splitLines(order?.order_items, order?.status)
+  items.sort(byDish); cut.sort(byDish)
+  const several = liveCount(order?.order_items) > 1
   const L = useLocal()
 
   return (
@@ -139,14 +144,21 @@ function OrderCard({ order, onCancel, now }) {
         </div>
       )}
 
-      {items.length > 0 && (
+      {(items.length > 0 || cut.length > 0) && (
         <div style={{ borderTop:'1px solid #F0F0F0', paddingTop:10,
           marginBottom: status === 'placed' || status === 'on_the_way' ? 10 : 0 }}>
           {items.map((oi, i) => (
             <div key={i} style={{ display:'flex', justifyContent:'space-between',
               padding:'5px 0', fontSize:13 }}>
               <span style={{ fontWeight:600 }}>{oi?.menu_items?.name || 'Item'}<Loc text={L.byName(oi?.menu_items?.name)} block style={{ fontSize:13, color:'#7A4A00', fontWeight:700 }} /></span>
-              <span style={{ fontWeight:800, color:'#888' }}>x{oi?.quantity ?? 1}</span>
+              <span style={{ fontWeight:800, color:'#888' }}>x{oi.quantity}</span>
+            </div>
+          ))}
+          {cut.map((oi, i) => (
+            <div key={'c' + i} data-testid="cut-line" style={{ display:'flex', justifyContent:'space-between', gap:10,
+              padding:'5px 0', fontSize:13, color:'#9CA3AF' }}>
+              <span style={{ fontWeight:600, textDecoration:'line-through' }}>{oi?.menu_items?.name || 'Item'}<Loc text={L.byName(oi?.menu_items?.name)} block style={{ fontSize:13, fontWeight:700 }} /></span>
+              <span style={{ fontWeight:800, color:'#DC2626', whiteSpace:'nowrap' }}><Bi en="Cancelled">Cancelled</Bi> x{oi.quantity}</span>
             </div>
           ))}
         </div>
@@ -156,11 +168,11 @@ function OrderCard({ order, onCancel, now }) {
           it may still arrive (see the confirm box). */}
       {(status === 'placed' || status === 'on_the_way') && (
         <button data-testid="cancel-order"
-          onClick={() => onCancel(order)}
+          onClick={() => onCancel(order, several)}
           style={{ width:'100%', marginTop:8, background:'transparent',
             border:'1.5px solid #FECACA', borderRadius:10, padding:'10px',
             fontSize:13, fontWeight:700, color:'#DC2626', cursor:'pointer' }}>
-          ✕ Cancel Order
+          {several ? '✕ Cancel Order or Dishes' : '✕ Cancel Order'}
         </button>
       )}
     </div>
@@ -173,7 +185,8 @@ function DoneCard({ order }) {
   const status = mapStatus(order?.status)
   const cfg = STATUS_CONFIG[status] || STATUS_CONFIG.delivered
   const orderId = order?.id ? '#' + String(order.id).slice(-6).toUpperCase() : ''
-  const items = Array.isArray(order?.order_items) ? order.order_items : []
+  // a delivered order: what came (dishes cancelled before are left out)
+  const items = splitLines(order?.order_items, order?.status).live.sort(byDish)
   const L = useLocal()
   const names = items.map((oi, i) => (
     <span key={i}>{i ? ', ' : ''}{oi?.menu_items?.name || 'Item'}<Loc text={L.byName(oi?.menu_items?.name)} sep=" · " />{' ×' + (oi?.quantity ?? 1)}</span>
@@ -208,11 +221,12 @@ function Header({ tableNumber, onBack }) {
   )
 }
 
-export default function OrderStatus({ activeOrders, doneOrders, activeHelp, tableNumber, onBack }) {
+export default function OrderStatus({ activeOrders, doneOrders, activeHelp, tableNumber, onBack, onChanged }) {
   const orders = Array.isArray(activeOrders) ? activeOrders.filter(Boolean) : []
   const done   = Array.isArray(doneOrders)   ? doneOrders.filter(Boolean)   : []
   const help   = Array.isArray(activeHelp)   ? activeHelp.filter(Boolean)   : []
   const [confirm, setConfirm] = useState(null)       // the order in the Yes/No cancel box
+  const [sheet, setSheet] = useState(null)           // the order in the "which dishes?" sheet
   const [notice, setNotice] = useState(null)         // { title, text } - styled replacement for alert()
   const [busy, setBusy] = useState(false)
   const now = useNow(orders.length > 0)
@@ -291,7 +305,8 @@ export default function OrderStatus({ activeOrders, doneOrders, activeHelp, tabl
         {orders.length} active {orders.length === 1 ? 'order' : 'orders'}
       </div>
       {orders.map(o => (
-        <OrderCard key={o.id} order={o} now={now} onCancel={o => setConfirm(o)} />
+        <OrderCard key={o.id} order={o} now={now}
+          onCancel={(o, several) => several ? setSheet(o) : setConfirm(o)} />
       ))}
       {doneList}
       <button onClick={onBack} style={{ width:'100%', marginTop:6, background:'#1A0A0A',
@@ -335,6 +350,19 @@ export default function OrderStatus({ activeOrders, doneOrders, activeHelp, tabl
         </div>
       )}
       {body}
+
+      {sheet && (
+        <ItemCancelSheet order={sheet} mode="guest"
+          onClose={() => setSheet(null)}
+          // database not updated yet: the whole order, as before
+          onWhole={() => { setConfirm(sheet); setSheet(null) }}
+          onDone={r => {
+            setSheet(null)
+            if (r.order_cancelled) { if (onBack) onBack(); return }
+            if (onChanged) onChanged()
+            setNotice({ title:'Cancelled', text: r.names.join(', ') + ' cancelled.' + (r.restComing ? ' The rest of your order is still coming.' : '') })
+          }} />
+      )}
 
       {confirm && (
         <Modal>

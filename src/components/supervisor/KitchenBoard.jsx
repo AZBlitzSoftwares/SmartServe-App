@@ -672,6 +672,8 @@ function RedirectChoices({ targets, onPick, onClose }) {
 
 function FailedItem({ k, kitchen, kitchens, act, nowS, redirectOpen, targets, onReprint, onRedirect, onToggleRedirect, onDismiss }) {
   const kind = k.kind === 'cancel' ? 'CANCEL' : k.kind === 'test' ? 'TEST' : null
+  // a CANCEL slip for some dishes of the KOT (the rest is still to serve)
+  const kindText = kind === 'CANCEL' && k.is_partial ? 'CANCEL ITEMS' : kind
   const attempts = k.print_attempts || 0
   const busy = act && act.busy
   const via = k.printer_ip ? printerName(k.printer_ip, kitchens, kitchen) : ''
@@ -680,7 +682,7 @@ function FailedItem({ k, kitchen, kitchens, act, nowS, redirectOpen, targets, on
     <div style={{ padding:'8px 12px', borderTop:'1px solid #FECACA', background: done ? '#F0FDF4' : act && act.busy ? '#FFFFFF' : '#FFF5F5' }}>
       <div className="kb-fgrid">
         <div className="kb-f-kot" style={{ display:'flex', alignItems:'center', gap:6, minWidth:0 }}>
-          {kind && <Chip tone={kind === 'CANCEL' ? 'dark' : 'grey'} style={{ fontSize:10, padding:'1px 6px' }}>{kind}</Chip>}
+          {kind && <Chip tone={kind === 'CANCEL' ? 'dark' : 'grey'} style={{ fontSize:10, padding:'1px 6px' }}>{kindText}</Chip>}
           <span style={{ fontSize:14, fontWeight:900, whiteSpace:'nowrap' }}>{k.kot_no || (kind === 'TEST' ? 'Test slip' : '–')}</span>
         </div>
         <div className="kb-f-kit" style={{ fontSize:12, fontWeight:800, color:'var(--ink)', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{k.kitchen_name || kitchen?.name || '–'}</div>

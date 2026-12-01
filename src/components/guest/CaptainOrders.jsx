@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from 'react'
 import { supabase } from '../../lib/supabase'
 import { chairsLabel, kotState, serverNow, CANCEL_WINDOW_MS, NoteBadge } from './mkShared'
+import ItemCancelSheet from './ItemCancelSheet'
+import { splitLines, liveCount, byDish } from '../../lib/itemCancel'
 
 /* Track and cancel, captain side.
 
@@ -81,6 +83,9 @@ export default function CaptainOrders({ eventData, captain, onClose }) {
   // cancel window. Off for every other event, where this screen behaves
   // exactly as it always has.
   const multi = !!eventData?.multi_kitchen
+  // One KOT per course / category: a dish can be cancelled until a waiter has
+  // ITS KOT, so the row needs to know which of this captain's KOTs are free
+  const kotMode = !multi && !!eventData?.kot_per_category
   const chairCount = parseInt(eventData?.chairs_per_table, 10) || 10
   const [kotsByOrder, setKotsByOrder] = useState({})
   const [orders, setOrders] = useState([])
@@ -100,6 +105,7 @@ export default function CaptainOrders({ eventData, captain, onClose }) {
   const [typed, setTyped] = useState('')
   const [openRow, setOpenRow] = useState(null)
   const [confirmId, setConfirmId] = useState(null)
+  const [sheetOrder, setSheetOrder] = useState(null)   // "which dishes?" for an order of several
   // ss-no-deliverid-74: the deliver flow is gone; cancel keeps confirmId.
   const [busy, setBusy] = useState(false)
   // { icon, title, text } - the modal had one hardcoded heading, which
@@ -110,19 +116,41 @@ export default function CaptainOrders({ eventData, captain, onClose }) {
     load()
     const t = setInterval(load, 5000)
     return () => clearInterval(t)
-  }, [eventData?.id, multi])
+  }, [eventData?.id, multi, kotMode])
 
   async function load() {
     if (!eventData?.id) { setLoading(false); return }
     if (multi) { await loadMulti(); return }
     try {
-      const { data } = await supabase.from('orders')
-        .select('*, tables(table_number), waiters(name), captains(name), order_items(quantity, menu_items(name))')
+      const { data, error } = await supabase.from('orders')
+        // order_items(*): with cancelled_qty once the database has it
+        .select('*, tables(table_number), waiters(name), captains(name), order_items(*, menu_items(name))')
         .eq('event_id', eventData.id)
         .order('created_at', { ascending: false })
-      setOrders(data || [])
+      if (!error) setOrders(data || [])
+      // KOT events: which of this captain's open orders still have a KOT no waiter has
+      if (!error && kotMode) {
+        const ids = (data || []).filter(x => x.captain_id === captain?.id && ['pending', 'placed', 'in_progress'].includes(x.status)).map(x => x.id)
+        const k = ids.length
+          ? await supabase.from('kots').select('id, order_id, status, waiter_id').in('order_id', ids).eq('kind', 'order')
+          : { data: [], error: null }
+        if (!k.error) {
+          const m = {}
+          ;(k.data || []).forEach(r => { (m[r.order_id] = m[r.order_id] || []).push(r) })
+          setKotsByOrder(m)
+        }
+      }
     } catch (e) { /* the next poll will catch it */ }
     setLoading(false)
+  }
+
+  // Can anything of this order still be cancelled from a captain tablet (whoever took it)?
+  // No KOTs: until a waiter is assigned to the order. KOTs: until every KOT has a waiter.
+  function stillCancellable(o) {
+    if (!['pending', 'placed', 'in_progress'].includes(o.status)) return false
+    const ks = kotMode ? (kotsByOrder[o.id] || []) : []
+    if (ks.length) return ks.some(k => k.status === 'open' && !k.waiter_id)
+    return !o.waiter_id && ['pending', 'placed'].includes(o.status)
   }
 
   // Multi-kitchen: the same orders plus each dish's note, and the KOTs of
@@ -388,10 +416,13 @@ export default function CaptainOrders({ eventData, captain, onClose }) {
               // is worse than a short walk to find the person who does.
               const canCancel = multi
                 ? mkc.can
-                : isMine && !o.waiter_id && ['pending','placed'].includes(o.status)
+                : isMine && stillCancellable(o)
               // ss-no-candeliver-74: removed with the button it gated.
-              const items = o.order_items || []
-              const count = items.reduce((n, li) => n + (li.quantity || 1), 0)
+              // still coming, and the dishes cancelled from it (struck through)
+              const { live: items, cut } = splitLines(o.order_items, o.status)
+              items.sort(byDish); cut.sort(byDish)
+              const count = items.reduce((n, li) => n + li.quantity, 0)
+              const several = !multi && liveCount(o.order_items) > 1
               const tNum = o.tables?.table_number ?? '?'
               // waiters.name is stored as "Raju (07)" or just "07". The number
               // is what gets called across a hall, so that is what shows.
@@ -474,7 +505,7 @@ export default function CaptainOrders({ eventData, captain, onClose }) {
                         where the kitchen and the floor actually agree. */}
 
                     {canCancel && (
-                      <button onClick={e => { e.stopPropagation(); setConfirmId(o.id) }}
+                      <button onClick={e => { e.stopPropagation(); if (several) setSheetOrder(o); else setConfirmId(o.id) }}
                         style={{ flexShrink:0, background:'#FFFFFF', color:'#DC2626',
                           border:'1.5px solid #FCA5A5', borderRadius:9, padding:'7px 13px',
                           fontSize:13, fontWeight:800, cursor:'pointer',
@@ -522,6 +553,13 @@ export default function CaptainOrders({ eventData, captain, onClose }) {
                             </span>
                           )}
                           <span style={{ color:'#888', fontWeight:700 }}>x{oi.quantity}</span>
+                        </div>
+                      ))}
+                      {cut.map((oi, j) => (
+                        <div key={'c' + j} style={{ display:'flex', justifyContent:'space-between',
+                          fontSize:13, padding:'4px 0', borderBottom:'1px solid #F0F0F0', color:'#9CA3AF' }}>
+                          <span style={{ fontWeight:600, textDecoration:'line-through' }}>{oi.menu_items?.name || 'Item'}</span>
+                          <span style={{ color:'#DC2626', fontWeight:800 }}>Cancelled x{oi.quantity}{oi.cancelled_by ? ' · ' + oi.cancelled_by : ''}</span>
                         </div>
                       ))}
 
@@ -574,7 +612,7 @@ export default function CaptainOrders({ eventData, captain, onClose }) {
                       {/* Not a refusal so much as a redirection: it names the
                           person to go and speak to, which is what the captain
                           needs to know next. */}
-                      {!isMine && (multi ? (mkc.open && !mkc.anyDelivered && mkc.inWindow) : (!o.waiter_id && ['pending','placed'].includes(o.status))) && (
+                      {!isMine && (multi ? (mkc.open && !mkc.anyDelivered && mkc.inWindow) : stillCancellable(o)) && (
                         <div style={{ marginTop:10, background:'#FFF7ED',
                           border:'1px solid #FED7AA', borderRadius:10, padding:'9px 12px',
                           fontSize:12, color:'#9A3412', fontWeight:700, lineHeight:1.5 }}>
@@ -592,6 +630,21 @@ export default function CaptainOrders({ eventData, captain, onClose }) {
           </div>
         )}
       </div>
+
+      {sheetOrder && (
+        <ItemCancelSheet order={sheetOrder} mode="captain" captain={captain}
+          tableNumber={sheetOrder.tables?.table_number}
+          onClose={() => setSheetOrder(null)}
+          // database not updated yet: the whole order, as before
+          onWhole={() => { setConfirmId(sheetOrder.id); setSheetOrder(null) }}
+          onDone={r => {
+            setSheetOrder(null)
+            setNotice({ icon:'\u2705', title: r.order_cancelled ? 'Order cancelled' : 'Dishes cancelled',
+              text: r.names.join(', ') + ' cancelled' + (r.order_cancelled ? ': nothing was left on the order.' : '.') +
+                (r.slips ? ' A CANCEL slip is printing in the kitchen.' : '') })
+            load()
+          }} />
+      )}
 
       {confirmId && (
         <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.72)', zIndex:200,

@@ -899,7 +899,7 @@ export default function GuestApp() {
     // (Track keeps a delivered / cancelled order for an hour, with its times)
     const since = new Date(Date.now() - 3 * 3600e3).toISOString()
     const { data, error } = await supabase.from('orders')
-      .select('*, order_items(quantity, menu_items(name, is_veg))')
+      .select('*, order_items(*, menu_items(name, is_veg))')   // * : with cancelled_qty once the database has it
       .eq('table_id', tableData.id).eq('event_id', eventData.id)
       .or('status.in.(pending,placed,in_progress),created_at.gte.' + since)
       .order('created_at', { ascending: true })
@@ -1187,7 +1187,7 @@ export default function GuestApp() {
       {appState === 'status' && (
         <OrderStatus tableData={tableData} eventData={eventData}
           tableNumber={tableNumber} activeOrders={activeOrders} doneOrders={doneOrders} activeHelp={activeHelp}
-          onBack={() => goTo('menu')} />
+          onBack={() => goTo('menu')} onChanged={loadActiveOrders} />
       )}
       {cartCount > 0 && appState === 'menu' && (
         <CartDrawer cart={cart} tableData={tableData} eventData={eventData}

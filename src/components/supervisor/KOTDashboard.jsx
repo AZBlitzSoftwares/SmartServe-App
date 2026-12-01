@@ -4,6 +4,7 @@ import { armOrderBeep, playOrderBeep, orderSoundOn, setOrderSound } from '../../
 import { printKotWindow, kotAsOrder, helpAsOrder } from '../../lib/kotSlip'
 import { AutoAssignBadge } from './AutoAssign'
 import { watchChanges } from '../../lib/liveRev'
+import { splitLines, liveCount } from '../../lib/itemCancel'
 
 // A waiter who has had an order this long without delivering it shows DELAY
 const DELAY_MIN = 5
@@ -109,10 +110,16 @@ function WaiterPicker({ waiters, busyOf, title, sub, current, allowNone, onPick,
 const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, withMin, ageMin, act }) {
   const isSos  = kind === 'sos'
   const isKot  = kind === 'kot'
+  // an order: what is still coming, and the dishes the guest / captain cancelled
+  const split  = !isSos && !isKot ? splitLines(rec.order_items, rec.status) : null
   // a KOT keeps its dishes as [{ name, qty, note }]
   const lines_ = isSos ? (rec.sos_request_items || []) : isKot
     ? (Array.isArray(rec.items) ? rec.items : []).map(i => ({ quantity: i.qty || i.quantity || 1, note: i.note || '', menu_items: { name: i.name } }))
-    : (rec.order_items || [])
+    : split.live
+  // cancelled dishes, struck through (not on a card that is cancelled as a whole)
+  const cutL = st === 'void' ? [] : isKot
+    ? (Array.isArray(rec.cancelled_items) ? rec.cancelled_items : []).map(i => ({ quantity: i.qty || 1, menu_items: { name: i.name }, by: i.by || '' }))
+    : split ? split.cut.map(oi => ({ ...oi, by: oi.cancelled_by || '' })) : []
   const count  = isSos ? lines_.length : lines_.reduce((n, li) => n + (li.quantity || 1), 0)
   const waiterName = rec.waiters?.name || w?.name || (isKot ? rec.waiter_label || '' : '')
   const waiterLabel = w ? waiterNo(w) : (isKot && rec.waiter_label ? rec.waiter_label : waiterName ? waiterNo({ name: waiterName }) : '')
@@ -158,6 +165,11 @@ const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, wi
         <ul className="kt-items">
           {shown.map((li, k) => <li key={k}><b>{li.quantity || 1}×</b><span>{nameOf(li)}</span></li>)}
           {lines_.length > shown.length && <li className="more">+ {lines_.length - shown.length} more</li>}
+          {cutL.length > 0 && (
+            <li className="cut" title={cutL.map(c => c.quantity + '× ' + nameOf(c) + (c.by ? ' (' + c.by + ')' : '')).join(', ')}>
+              <b>✕</b><span>{cutL.map(c => c.quantity + '× ' + nameOf(c)).join(', ')} cancelled</span>
+            </li>
+          )}
         </ul>
       </div>
       <div className="kt-act">
@@ -174,6 +186,9 @@ const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, wi
           {lines_.map((li, k) => (
             <div className="ln" key={k}><span style={{ fontWeight:600 }}>{nameOf(li)}{li.note ? <em style={{ marginLeft:6, fontStyle:'normal', background:'#0F172A', color:'#fff', borderRadius:4, padding:'0 5px', fontSize:11 }}>{li.note}</em> : null}</span><span style={{ color:'#64748B' }}>x{li.quantity || 1}</span></div>
           ))}
+          {cutL.map((li, k) => (
+            <div className="ln cut" key={'c' + k}><span style={{ fontWeight:600, textDecoration:'line-through', color:'#94A3B8' }}>{nameOf(li)}</span><span style={{ color:'#DC2626', fontWeight:800 }}>x{li.quantity} cancelled{li.by ? ' · ' + li.by : ''}</span></div>
+          ))}
           <div className="btns">
             <button onClick={() => isSos ? act.current.printHelpKOT(rec) : isKot ? act.current.reprintKot(rec) : act.current.printKOT(rec)}>🖨 {isSos ? 'Print help slip' : 'Print KOT'}</button>
             {(st === 'progress' || st === 'delay') && <button onClick={() => act.current.openPicker(isSos ? 'sos' : isKot ? 'kot' : 'order', rec)}>Change waiter</button>}
@@ -187,7 +202,7 @@ const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, wi
   )
 })
 
-const BUILD_VERSION = 'v2.18.2 \u00B7 2026-11-28'
+const BUILD_VERSION = 'v2.19 \u00B7 2026-12-01'
 // this device's Live Orders tab (new / assigned)
 const LIVE_TAB_KEY = 'ss_live_tab'
 
@@ -304,6 +319,11 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
   const filterRef = useRef(filter)
   filterRef.current = filter
   const lastSig = useRef({})
+  // the database has kots.cancelled_items (db/2026-12-01_item_cancel.sql): dishes cancelled from a KOT
+  const kotCx = useRef(true)
+  const kotSel = () => 'id,order_id,kitchen_id,kot_no,table_number,captain_name,category_name,items,status,print_status,last_error,waiter_id,waiter_label,assigned_at,delivered_at,cancelled_at,created_at,printed_at' +
+    (kotCx.current ? ',cancelled_items' : '')
+  const noCx = r => !!(r && r.error && /cancelled_items/.test(String(r.error.message || '') + ' ' + String(r.error.details || '')))
   const kotQRef = useRef('')
   const [foundKots, setFoundKots] = useState(null) // KOT finder results (any status), from the server
   // Records tapped Delivered / Done here: off the Active list at once, while the server saves it
@@ -396,8 +416,9 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
     if (showSpinner) setLoading(true)
     const f = filterRef.current
     const my = ++seq.current.orders
-    const OSEL = '*, tables(table_number), order_items(quantity, menu_items(name, is_live_counter)), waiters(name), captains(name), assigned_at'
-    const KSEL = 'id,order_id,kitchen_id,kot_no,table_number,captain_name,category_name,items,status,print_status,last_error,waiter_id,waiter_label,assigned_at,delivered_at,cancelled_at,created_at,printed_at'
+    // order_items(*): with cancelled_qty once the database has it
+    const OSEL = '*, tables(table_number), order_items(*, menu_items(name, is_live_counter)), waiters(name), captains(name), assigned_at'
+    const KSEL = kotSel()
     const histStatus = f === 'delivered' ? 'delivered' : f === 'cancelled' ? 'cancelled' : null
     const qs = [
       supabase.from('orders').select(OSEL).eq('event_id', eventData.id).in('status', ACTIVE_ORDER).order('created_at', { ascending: false }),
@@ -417,6 +438,8 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
       qs.push(supabase.from('kitchens').select('id,name,printer_ip,printer_status,is_active').eq('event_id', eventData.id))
     }
     const res = await Promise.all(qs.map(q => q || Promise.resolve({ data: [] })))
+    // database without kots.cancelled_items yet: ask again without it
+    if (kotCx.current && res.some(noCx)) { kotCx.current = false; return loadOrders(showSpinner) }
     if (res.some(r => r.error)) { if (showSpinner) setLoading(false); return } // keep what is on screen
     const [ao, ho, ak, hk, ks] = res
     const fresh = () => my >= seq.current.ordersShown
@@ -477,11 +500,12 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
   }, [kotQuery, eventData?.id, eventData?.kot_per_category])
 
   async function searchKots(q) {
-    const { data, error } = await supabase.from('kots')
-      .select('id,order_id,kitchen_id,kot_no,table_number,captain_name,category_name,items,status,print_status,last_error,waiter_id,waiter_label,assigned_at,delivered_at,cancelled_at,created_at,printed_at')
+    const r = await supabase.from('kots')
+      .select(kotSel())
       .eq('event_id', eventData.id).eq('kind', 'order').ilike('kot_no', '%-' + q.padStart(3, '0')).order('created_at', { ascending: false }).limit(40)
+    if (kotCx.current && noCx(r)) { kotCx.current = false; return searchKots(q) }
     if (kotQRef.current !== q) return
-    if (!error) setFoundKots(data || [])
+    if (!r.error) setFoundKots(r.data || [])
   }
 
   /* Delivered / Done / Cancel KOT: the card leaves the Active list at once and
@@ -545,7 +569,7 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
     // back in the same answer (one trip to the server, not two) and prints at
     // once. The manual "Print KOT" button stays for reprints, printer outages,
     // network drops or power cuts - nothing about it changes.
-    const SEL = '*, tables(table_number), waiters(name), captains(name), order_items(quantity, menu_items(name, is_veg))'
+    const SEL = '*, tables(table_number), waiters(name), captains(name), order_items(*, menu_items(name, is_veg))'
     const fresh = await saveAndRead('orders', orderId,
       { status:'in_progress', waiter_id:waiterId||null, assigned_at:waiterId?new Date().toISOString():null }, SEL, waiterId, true)
     setAssigning(null)
@@ -975,6 +999,8 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
             .kt-items li b { min-width:24px; color:#0F172A; }
             .kt-items li span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
             .kt-items .more { color:#64748B; font-size:12px; }
+            .kt-items .cut { color:#DC2626; font-weight:800; font-size:12px; }
+            .kt-items .cut b { color:#DC2626; }
             .kt-act { display:flex; gap:6px; padding:6px 11px 10px; margin-top:auto; }
             .kt-act button { border-radius:9px; padding:8px 10px; font-size:13px; font-weight:800; cursor:pointer; }
             .kt-assign { flex:1; background:#1E3A8A; color:#fff; border:none; }
@@ -1040,7 +1066,7 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
           title={'Assign waiter · Table ' + (picker.rec.tables?.table_number ?? picker.rec.table_number ?? '?') + (picker.kind === 'kot' ? ' · ' + (picker.rec.category_name || 'KOT') : '')}
           sub={picker.kind === 'sos' ? 'Help request'
             : picker.kind === 'kot' ? 'KOT ' + (picker.rec.kot_no || '') + ' · ' + (Array.isArray(picker.rec.items) ? picker.rec.items.reduce((n, i) => n + (i.qty || 1), 0) : 0) + ' items'
-            : (picker.rec.order_items || []).reduce((n, li) => n + (li.quantity || 1), 0) + ' items · ' + new Date(picker.rec.created_at).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' })}
+            : liveCount(picker.rec.order_items) + ' items · ' + new Date(picker.rec.created_at).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' })}
           allowNone={picker.kind === 'order' && !picker.rec.waiter_id}
           onPick={pickWaiter} onAdd={addAndPick}
           onNone={() => { const r = picker.rec; setPicker(null); assignWaiter(r.id, null) }}

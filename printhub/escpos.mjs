@@ -12,7 +12,7 @@
 
 export const WIDTH = 48; // characters per line, Font A on 80 mm paper
 // Shown when the Print Hub starts, so anyone can see which KOT layout this copy prints
-export const KOT_LAYOUT = 'Pick up, VOID, covers 1A/2A, notes in big letters on black, VIP name at the top';
+export const KOT_LAYOUT = 'Pick up, VOID, covers 1A/2A, notes in big letters on black, VIP name at the top, ITEMS CANCELLED slips';
 
 // Node has Buffer; a browser (printing straight from the Control Desk, src/lib/printStation.js)
 // gets the few Buffer calls used here on plain byte arrays.
@@ -352,15 +352,18 @@ function waiterBox(r, job) {
 function buildCancel(job, { backup, now }) {
   const r = new Receipt();
   const items = parseItems(job.items);
-  const banner = () => r.align('center').bold(true).size(2).reverse(true).line('*** CANCELLED ***').reverse(false);
+  // is_partial: the guest / captain cancelled only these dishes of the KOT; the rest is still to serve
+  const part = job.is_partial === true || job.is_partial === 't' || job.is_partial === 'true';
+  const banner = () => r.align('center').bold(true).size(2).reverse(true).line(part ? 'ITEMS CANCELLED' : '*** CANCELLED ***').reverse(false);
   kitchenHeader(r, job, backup, true);
   tableBlock(r, job, toDate(job.created_at, now));
   banner();
-  r.line('DO NOT PREPARE / DELIVER').size(1).bold(false).align('left');
+  r.line(part ? 'DO NOT PREPARE / DELIVER THESE' : 'DO NOT PREPARE / DELIVER').size(1).bold(false).align('left');
   r.dashes();
   itemLines(r, items, { big: false });
   r.dashes();
-  r.line(`Total items: ${totalQty(items)}`);
+  r.line(`${part ? 'Cancelled' : 'Total'} items: ${totalQty(items)}`);
+  if (part) r.bold(true).line('The rest of this KOT is still to serve.').bold(false);
   banner();
   r.size(1).bold(false).align('left');
   footer(r, job, now);

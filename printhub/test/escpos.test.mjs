@@ -152,6 +152,19 @@ test('cancel KOT: CANCELLED banner, do-not-prepare line and the original items',
   assert.equal(banner.w, 2);
 });
 
+test('cancel slip for some dishes (is_partial): ITEMS CANCELLED, only those dishes, the rest still to serve', () => {
+  const job = { ...orderJob, kind: 'cancel', is_partial: true, items: [{ name: 'Butter Naan', qty: 1, note: 'less butter' }] };
+  const texts = textLines(buildKot(job));
+  assert.ok(texts.includes('ITEMS CANCELLED'));
+  assert.ok(texts.includes('DO NOT PREPARE / DELIVER THESE'));
+  assert.ok(texts.includes('1 x Butter Naan'));
+  assert.ok(texts.includes('Cancelled items: 1'));
+  assert.ok(texts.includes('The rest of this KOT is still to serve.'));
+  assert.ok(!texts.some((t) => t.includes('*** CANCELLED ***')));
+  // a whole-KOT cancel slip is unchanged
+  assert.ok(textLines(buildKot({ ...orderJob, kind: 'cancel' })).some((t) => t.includes('*** CANCELLED ***')));
+});
+
 test('test print: kitchen, printer address, time and the reassurance line', () => {
   const job = { id: 't1', kind: 'test', kitchen_name: 'Arabic', items: [], event_name: 'Demo' };
   const texts = textLines(buildKot(job, { printer: '192.168.1.102:9100', now: new Date(2026, 9, 13, 19, 42) }));

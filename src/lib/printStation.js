@@ -208,7 +208,7 @@ export function createStation({ eventId, onLog = () => {} }) {
         for (const job of data || []) {
           if (stopped) return
           const r = await printJob(job).catch(e => ({ ok: false, error: String(e?.message || e) }))
-          const what = job.kind === 'test' ? 'Test print' : job.kind === 'cancel' ? 'Cancel slip' : job.kot_no || 'KOT'
+          const what = job.kind === 'test' ? 'Test print' : job.kind === 'cancel' ? (job.is_partial ? 'Cancel slip (some dishes)' : 'Cancel slip') : job.kot_no || 'KOT'
           await supabase.rpc('hub_report', { p_kot_id: job.id, p_ok: !!r.ok, p_error: r.ok ? null : r.error, p_hub: hub })
           if (r.ok) stats.printed++
           else stats.failed++

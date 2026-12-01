@@ -54,6 +54,8 @@ export default function ReportsDashboard({ eventData: defaultEvent, onEventChang
     const itemMap = {}
     orders.forEach(o => o.order_items?.forEach(oi => {
       const n = oi.menu_items?.name||'?'
+      // a dish cancelled in full keeps its line with quantity 0: not an item served
+      if (!oi.quantity) return
       if (!itemMap[n]) itemMap[n] = { name:n, qty:0 }
       itemMap[n].qty += oi.quantity
     }))
@@ -123,11 +125,12 @@ ${data.fb.length>0?'<h2>Guest Feedback</h2><table><tr><th>Name</th><th>Rating</t
     // Fetch full order details for rich export
     const { data: orders } = await supabase
       .from('orders')
-      .select('id,status,created_at,delivered_at,assigned_at,tables(table_number),captains(name),waiters(name),order_items(quantity,menu_items(name,is_veg,is_live_counter))')
+      .select('id,status,created_at,delivered_at,assigned_at,tables(table_number),captains(name),waiters(name),order_items(*,menu_items(name,is_veg,is_live_counter))')
       .eq('event_id', selectedEventId)
       .order('created_at', { ascending: true })
 
-    const rows = [['Order ID','Table No','Captain','Waiter','Status','Item Name','Veg/Non-Veg','Live Counter','Qty','Order Time','Delivered Time','Duration (mins)']]
+    // Qty = still coming / served; Cancelled Qty = dishes cancelled from the order (guest, captain or desk)
+    const rows = [['Order ID','Table No','Captain','Waiter','Status','Item Name','Veg/Non-Veg','Live Counter','Qty','Cancelled Qty','Cancelled By','Order Time','Delivered Time','Duration (mins)']]
     ;(orders||[]).forEach(o => {
       const tableNum = o.tables?.table_number || ''
       const waiter = o.waiters?.name || ''
@@ -144,11 +147,13 @@ ${data.fb.length>0?'<h2>Guest Feedback</h2><table><tr><th>Name</th><th>Rating</t
             oi.menu_items?.is_veg ? 'Veg' : 'Non-Veg',
             oi.menu_items?.is_live_counter ? 'Yes' : 'No',
             oi.quantity,
+            oi.cancelled_qty || 0,
+            oi.cancelled_qty ? (oi.cancelled_by || '') : '',
             orderTime, deliveredTime, duration
           ])
         })
       } else {
-        rows.push([orderId, tableNum, captain, waiter, o.status, '', '', '', '', orderTime, deliveredTime, duration])
+        rows.push([orderId, tableNum, captain, waiter, o.status, '', '', '', '', '', '', orderTime, deliveredTime, duration])
       }
     })
 

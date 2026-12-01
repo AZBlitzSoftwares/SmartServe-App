@@ -579,7 +579,7 @@ export function startHub(options = {}) {
     const c = counts(job.kitchen_id);
     if (r.ok) c.printed++;
     else c.failed++;
-    const what = job.kind === 'test' ? 'TEST' : job.kind === 'cancel' ? `CANCEL ${job.kot_no || ''}`.trim() : job.kot_no || 'KOT';
+    const what = job.kind === 'test' ? 'TEST' : job.kind === 'cancel' ? `${job.is_partial ? 'CANCEL ITEMS' : 'CANCEL'} ${job.kot_no || ''}`.trim() : job.kot_no || 'KOT';
     const table = job.table_number != null ? ` T${job.table_number}` : '';
     const kitchen = job.kitchen_name || '?';
     if (r.ok) note('ok', `PRINTED ${what} ${kitchen}${table} on ${r.printer}${r.backup ? ' (BACKUP)' : ''}`);
