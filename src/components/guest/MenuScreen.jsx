@@ -276,7 +276,12 @@ export default function MenuScreen({ tableNumber, eventData, cart, addToCart, re
   // Filters at the top, as on the Maestro captain tablet: a category (null = all) and a
   // course (null = all; the course row only shows when the dishes have two or more courses)
   const [catSel, setCatSel] = useState(null)
+  // Course is a jump, not a filter (v2.19.1): every dish stays on the page, picking a
+  // course scrolls to it and the guest scrolls on into the next courses. courseSel is
+  // the course in view (its chip lit), kept up to date while scrolling.
   const [courseSel, setCourseSel] = useState(null)
+  const [jumpTo, setJumpTo] = useState(null)      // { course, n }: scroll there after the render
+  const spyRef = useRef({ raf: 0, at: null })   // at: where the last jump left the page
   const [loading, setLoading] = useState(!initialMenu)
   const sectionRefs = useRef({})
   const scrollRef = useRef()
@@ -368,7 +373,7 @@ export default function MenuScreen({ tableNumber, eventData, cart, addToCart, re
       || (L.on && (L.dish(i).toLowerCase().includes(sq) || L.dishDesc(i).toLowerCase().includes(sq)))
     // a search looks through the whole menu; the category and course filters are for browsing
     if (search.length > 0) return matchSearch && matchVegOf(i)
-    return matchVegOf(i) && (!courseNow || courseOf(i) === courseNow)
+    return matchVegOf(i)
   })
   // categories that have dishes under the current course / veg filter
   const catsShown = categories.filter(cat => filtered.some(i => i.category_id === cat.id))
@@ -380,7 +385,8 @@ export default function MenuScreen({ tableNumber, eventData, cart, addToCart, re
     items: filtered.filter(i => i.category_id === cat.id)
   })).filter(g => g.items.length > 0 && (!catNow || g.cat.id === catNow))
   const pickCat = id => { setCatSel(id); try { scrollRef.current?.scrollTo({ top: 0 }) } catch { /* old browser */ } }
-  const pickCourse = c => { setCourseSel(c); try { scrollRef.current?.scrollTo({ top: 0 }) } catch { /* old browser */ } }
+  // a course: all dishes stay; scroll to the course's first section (All: to the top)
+  const pickCourse = c => { setCatSel(null); setCourseSel(c); setJumpTo({ course: c, n: Date.now() }) }
   // The MENU button's sheet: the courses (with their categories) when the menu
   // has courses, otherwise the categories as before
   const courseTiles = showCourses ? courseList.map(c => {
@@ -391,8 +397,48 @@ export default function MenuScreen({ tableNumber, eventData, cart, addToCart, re
       cats: categories.filter(cat => inCourse.some(i => i.category_id === cat.id)).map(cat => catLabel(cat.name)),
     }
   }) : null
-  // a course from the sheet shows the whole course: no category left picked
-  const pickCourseFromSheet = c => { setCatSel(null); pickCourse(c) }
+  const pickCourseFromSheet = c => pickCourse(c)
+
+  // the jump, once the page shows every section again
+  useEffect(() => {
+    if (!jumpTo) return
+    const box = scrollRef.current
+    if (!box) return
+    let top = 0
+    if (jumpTo.course) {
+      const g = grouped.find(x => x.items.some(i => courseOf(i) === jumpTo.course))
+      const el = g && sectionRefs.current[g.cat.id]
+      if (el) top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop
+    }
+    try { box.scrollTo({ top: Math.max(0, top) }) } catch { box.scrollTop = Math.max(0, top) }
+    // the picked course stays lit until the guest scrolls by hand (the last course may
+    // be too short to reach the top of the page)
+    spyRef.current.at = box.scrollTop
+  }, [jumpTo])  // eslint-disable-line react-hooks/exhaustive-deps
+
+  // while scrolling, light the chip of the course in view (All at the very top)
+  const onMenuScroll = () => {
+    if (!showCourses || search.length > 0 || spyRef.current.raf) return
+    const groups = grouped
+    spyRef.current.raf = requestAnimationFrame(() => {
+      spyRef.current.raf = 0
+      const box = scrollRef.current
+      if (!box) return
+      if (spyRef.current.at != null && Math.abs(box.scrollTop - spyRef.current.at) < 3) return
+      spyRef.current.at = null
+      let c = null
+      if (box.scrollTop > 4) {
+        const y = box.getBoundingClientRect().top + 12
+        for (const g of groups) {
+          const el = sectionRefs.current[g.cat.id]
+          if (!el) continue
+          if (el.getBoundingClientRect().top <= y) c = courseOf(g.items[0]) || null
+          else break
+        }
+      }
+      setCourseSel(prev => (prev === c ? prev : c))
+    })
+  }
 
   // Flat list for search
   const flatFiltered = search.length > 0 ? filtered : null
@@ -572,10 +618,10 @@ export default function MenuScreen({ tableNumber, eventData, cart, addToCart, re
         </div>
       </div>
 
-      {/* FILTERS at the top: Course first (only when the dishes have courses), with Veg /
-          Non-Veg at its end (only when the menu has both), then Category - which lists only
-          the categories of the course picked. Hidden while searching: a search looks
-          through the whole menu. */}
+      {/* FILTERS at the top: Course first (only when the dishes have courses) - a tap
+          jumps to that course, every dish stays on the page - with Veg / Non-Veg at its
+          end (only when the menu has both), then Category. Hidden while searching: a
+          search looks through the whole menu. */}
       {search.length === 0 && catsShown.length > 0 && (
         <div className="ss-filters" style={{ background:'#fff', borderBottom:'1px solid #eee', flexShrink:0, padding:'7px 0 7px' }}>
           {(showCourses || (hasVeg && hasNonVeg)) && (
@@ -585,7 +631,7 @@ export default function MenuScreen({ tableNumber, eventData, cart, addToCart, re
                   <span style={rowLbl}><Bi en="Course">Course</Bi></span>
                   <button style={chip(!courseNow)} onClick={() => pickCourse(null)}><Bi en="All">All</Bi></button>
                   {courseList.map(c => (
-                    <button key={c} style={chip(courseNow === c)} onClick={() => pickCourse(courseNow === c ? null : c)}>{c}<Loc text={L.course(c)} sep=" · " /></button>
+                    <button key={c} style={chip(courseNow === c)} onClick={() => pickCourse(c)}>{c}<Loc text={L.course(c)} sep=" · " /></button>
                   ))}
                 </div>
               )}
@@ -614,7 +660,7 @@ export default function MenuScreen({ tableNumber, eventData, cart, addToCart, re
       {/* ss-scroll-pad-64. One bar either way now, so the old 200px gap for
           two stacked bars would just be dead space at the end of the list. */}
       {captain && <style>{`.ss-ctiles{grid-template-columns:repeat(3,minmax(0,1fr))}@media screen and (min-width:1000px){.ss-ctiles{grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}}@media screen and (max-width:420px){.ss-ctiles{grid-template-columns:repeat(2,minmax(0,1fr))}}`}</style>}
-      <div ref={scrollRef} style={{ flex:1, overflowY:'auto',
+      <div ref={scrollRef} onScroll={onMenuScroll} style={{ flex:1, overflowY:'auto',
         paddingBottom: 110 }}>
         {loading ? (
           <div style={{ textAlign:'center', padding:60, color:'#888' }}><Bi en="Loading menu" stack>Loading menu...</Bi></div>
