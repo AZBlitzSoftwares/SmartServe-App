@@ -31,6 +31,34 @@ export const P = {
   printhub: path.join(REPO, 'printhub'),
 }
 
+// "5 Upload to Cloud" with an older kit folder dropped on it: that folder's
+// event database is uploaded with this kit's (newer) upload. Points every data
+// path at <that kit>/files/localmode/data.
+export function useDataDir(dir) {
+  const d = path.resolve(dir)
+  Object.assign(P, {
+    data: d, pgData: path.join(d, 'pg'), local: path.join(d, 'local.json'), snapshot: path.join(d, 'snapshot.json'),
+    report: path.join(d, 'prepare-report.txt'), schemaSql: path.join(d, 'schema.sql'), media: path.join(d, 'media'),
+    logs: path.join(d, 'logs'), run: path.join(d, 'run.json'), lastUpload: path.join(d, 'last-upload.json'),
+    postgrestConf: path.join(d, 'postgrest.conf'),
+  })
+  return d
+}
+
+// The event data folder inside a kit folder someone dropped on the launcher:
+// the kit itself, its files/localmode, localmode, or the data folder (one
+// level of sub-folders is searched too, for a folder that holds the kit).
+export function findDataDir(dropped) {
+  const base = path.resolve(String(dropped || '').replace(/^"|"$/g, ''))
+  const tries = (d) => [path.join(d, 'files', 'localmode', 'data'), path.join(d, 'localmode', 'data'), path.join(d, 'data'), d]
+  const ok = (d) => fs.existsSync(path.join(d, 'pg', 'PG_VERSION')) && fs.existsSync(path.join(d, 'snapshot.json'))
+  for (const d of tries(base)) if (ok(d)) return d
+  let subs = []
+  try { subs = fs.readdirSync(base, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(base, e.name)) } catch { /* not a folder */ }
+  for (const s of subs) for (const d of tries(s)) if (ok(d)) return d
+  return null
+}
+
 export const DB_NAME = 'smartserve'
 // The Offline Kit (downloaded from the Control tab) has no app sources, and its
 // launchers sit at the top of the kit with numbers in their names.

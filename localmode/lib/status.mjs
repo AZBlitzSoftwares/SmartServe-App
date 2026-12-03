@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   P, UserError, loadConfig, loadLocal, readJson, writeJson, isPrepared, serverRunning, requireCloudApi,
-  eventLabel, fmtDateTime, fmtAgo, isDevSnapshot, DEV_BANNER,
+  eventLabel, fmtDateTime, fmtAgo, isDevSnapshot, DEV_BANNER, findDataDir, useDataDir,
 } from './common.mjs'
 import { refuseRoot, pgBins, withPostgres, pgAnswers, connectLocal, postgrestPath, PGRST_VERSION } from './runtime.mjs'
 import { uploadAll, cloudAnswers, describeUpload, lastUpload } from './upload.mjs'
@@ -49,9 +49,56 @@ export async function statusCommand() {
   console.log('')
 }
 
-export async function uploadCommand({ background = false, all = false } = {}) {
+// The upload's check, as a small table the operator can read (and photograph).
+export function verifyLines(verify, events) {
+  const L = []
+  const name = (id) => { const e = events.find((x) => x.id === id); return e ? eventLabel(e) : id }
+  for (const v of verify) {
+    L.push('', `CHECK - the cloud against this laptop: ${name(v.event)}`)
+    L.push('                         Laptop     Cloud')
+    const row = (label, a, b) => L.push(`  ${label.padEnd(20)} ${String(a).padStart(8)}  ${String(b).padStart(8)}${a === b ? '' : '   <-- differs'}`)
+    row('Orders received', v.local.orders, v.cloud.orders)
+    row('Accepted (waiter)', v.local.accepted, v.cloud.accepted)
+    row('Delivered', v.local.delivered, v.cloud.delivered)
+    row('Cancelled', v.local.cancelled, v.cloud.cancelled)
+    row('Still open', v.local.open, v.cloud.open)
+    row('Dish lines', v.local.lines, v.cloud.lines)
+    row('Plates ordered', v.local.plates, v.cloud.plates)
+    row('Plates cancelled', v.local.cancelledPlates, v.cloud.cancelledPlates)
+    row('KOTs', v.local.kots, v.cloud.kots)
+    if (v.keptCloudCopy) L.push(`  ${v.keptCloudCopy} order(s) were already in the cloud (placed there before the switch to the laptop): the cloud's copy is kept.`)
+    if (v.cloudOnly.orders) L.push(`  The cloud also has ${v.cloudOnly.orders} order(s) placed on the cloud itself (not on this laptop).`)
+    if (v.exact) {
+      L.push('  RESULT: the cloud matches this laptop exactly - every order, dish and KOT, with the same status.')
+    } else {
+      const m = v.missing
+      const d = v.different
+      const parts = []
+      if (m.orders || m.items || m.kots) parts.push(`missing in the cloud: ${m.orders} order(s), ${m.items} dish line(s), ${m.kots} KOT(s)`)
+      if (d.orders || d.items || d.kots) parts.push(`different status/quantity: ${d.orders} order(s), ${d.items} dish line(s), ${d.kots} KOT(s)`)
+      L.push(`  RESULT: NOT EXACT YET - ${parts.join('; ')}.`)
+      L.push('  Run "5 Upload to Cloud" again with internet. If this line stays, send the folder files/localmode/data/logs to support.')
+    }
+  }
+  return L
+}
+
+export async function uploadCommand({ background = false, all = false, verify = false, from = null } = {}) {
   refuseRoot()
   const cfg = loadConfig()
+  if (from) {
+    // An older kit folder dropped on "5 Upload to Cloud": its event, this kit's upload.
+    const dir = findDataDir(from)
+    if (!dir) {
+      throw new UserError(`No event data found in "${from}".\n` +
+        'Drop the whole kit folder of the event laptop (the one with "1 Prepare Event" in it) on "5 Upload to Cloud".')
+    }
+    useDataDir(dir)
+    if (await serverRunning(cfg)) {
+      throw new UserError('A Local Server is running on this laptop. Close its window (Ctrl+C) first, then drop the folder again.')
+    }
+    if (!background) console.log(`\nUploading the event data of the kit folder:\n  ${dir}`)
+  }
   const local = loadLocal()
   const snap = readJson(P.snapshot, null)
   if (!isPrepared() || !snap) throw new UserError('Nothing has been prepared on this laptop, so there is nothing to upload.')
@@ -82,7 +129,7 @@ export async function uploadCommand({ background = false, all = false } = {}) {
   const pgb = await pgBins()
   const r = await withPostgres(pgb, local, async () => {
     const db = await connectLocal(local)
-    try { return await uploadAll(db, cfg.cloud, events, { all }) } finally { await db.end().catch(() => {}) }
+    try { return await uploadAll(db, cfg.cloud, events, { all, verify: verify || !background }) } finally { await db.end().catch(() => {}) }
   })
   result(r)
   if (background) return 0
@@ -103,7 +150,13 @@ export async function uploadCommand({ background = false, all = false } = {}) {
     for (const f of r.failed) console.log(`  - ${f.table} ${f.id}: ${f.error}`)
     console.log(`(details: ${path.join('data', 'logs')})`)
   }
+  for (const x of r.renamed || []) console.log(`Captain "${x.from}" was already used in the cloud by someone else: saved there as "${x.to}".`)
+  if (r.matched) console.log(`${r.matched} table(s), runner(s) or dish(es) were already in the cloud under another id: matched to the cloud's.`)
   if (r.waitingToPrint) console.log(`\n${r.waitingToPrint} KOT(s) are still waiting for the printer here; they are sent once printed (or failed).`)
-  console.log(r.pending ? `\nStill to send: ${r.pending} change(s).` : '\nEverything on this laptop is now in the cloud.')
-  return r.failedCount ? 1 : 0
+  if (r.verify) for (const l of verifyLines(r.verify, snap.events)) console.log(l)
+  else if (r.verifyError) console.log(`\nThe check against the cloud could not run (${r.verifyError}). Run "5 Upload to Cloud" again.`)
+  const exact = r.verify ? r.verify.every((v) => v.exact) : !r.pending
+  console.log(r.pending ? `\nStill to send: ${r.pending} change(s).`
+    : exact ? '\nEverything on this laptop is now in the cloud.' : '\nThe cloud does not match this laptop yet - run "5 Upload to Cloud" again.')
+  return r.failedCount || !exact ? 1 : 0
 }

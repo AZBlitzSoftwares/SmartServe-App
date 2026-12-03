@@ -4,7 +4,7 @@
 //   node ss-local.mjs prepare [--force]            download the event (office, with internet)
 //   node ss-local.mjs prepare --refresh            re-download the data only (venue, before switching)
 //   node ss-local.mjs start [--kot-jump N]         run the event from this laptop (default jump 100, 0 = off)
-//   node ss-local.mjs upload [--all]               send what the laptop recorded to the cloud
+//   node ss-local.mjs upload [--all] [old kit folder] send what the laptop recorded to the cloud
 //   node ss-local.mjs status                       what is prepared, is the server running
 //   node ss-local.mjs printhub [options]           Print Hub against the local server
 //   node ss-local.mjs desk [--cloud|--local]       the Control Desk in its own Chrome window, KOTs print without a dialog
@@ -65,9 +65,12 @@ try {
       break
     }
     case 'upload': {
-      only(['--background', '--all'])
+      only(['--background', '--all', '--verify'])
+      // A kit folder dropped on "5 Upload to Cloud" (Windows) or named after it:
+      // upload that folder's event with this kit.
+      const from = rest.filter((a) => !a.startsWith('--')).join(' ').trim() || null
       const { uploadCommand } = await import('./lib/status.mjs')
-      code = await uploadCommand({ background: flags.has('--background'), all: flags.has('--all') })
+      code = await uploadCommand({ background: flags.has('--background'), all: flags.has('--all'), verify: flags.has('--verify'), from })
       break
     }
     case 'status': {

@@ -1,5 +1,11 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '../../lib/supabase'
+import { isLaptopOrigin } from '../../lib/serverSwitch'
+import CloudUploadPanel from './CloudUploadPanel'
+
+// datetime-local value <-> ISO time
+const toLocalInput = iso => { if (!iso) return ''; const d = new Date(iso); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16) }
+const fromLocalInput = v => (v ? new Date(v).toISOString() : null)
 
 export default function ReportsDashboard({ eventData: defaultEvent, onEventChange }) {
   const [allEvents, setAllEvents] = useState([])
@@ -7,6 +13,13 @@ export default function ReportsDashboard({ eventData: defaultEvent, onEventChang
   const [eventData, setEventData] = useState(defaultEvent)
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(false)
+  // The standard report (same numbers as the PDF), optionally from / to a time
+  const [glance, setGlance] = useState(null)
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+  const [pdfBusy, setPdfBusy] = useState(false)
+  const [pdfMsg, setPdfMsg] = useState('')
+  const [raw, setRaw] = useState(null)
 
   useEffect(() => {
     supabase.from('events').select('*').order('created_at',{ascending:false}).then(({data}) => {
@@ -23,8 +36,47 @@ export default function ReportsDashboard({ eventData: defaultEvent, onEventChang
     if (selectedEventId) loadReport(selectedEventId)
   }, [selectedEventId])
 
+  // Every row of the event (paged), for the at-a-glance numbers and the PDF.
+  async function loadStandard(evId) {
+    setGlance(null); setRaw(null); setPdfMsg('')
+    try {
+      const { loadReportData, computeReport } = await import('../../lib/eventReport')
+      const d = await loadReportData(supabase, evId)
+      setRaw(d)
+      setGlance(computeReport(d, { from: fromLocalInput(from), to: fromLocalInput(to) }).headline)
+    } catch (e) { setPdfMsg('Could not read the event: ' + (e.message || e)) }
+  }
+
+  useEffect(() => {
+    if (!raw) return
+    let alive = true
+    import('../../lib/eventReport').then(({ computeReport }) => {
+      if (alive) setGlance(computeReport(raw, { from: fromLocalInput(from), to: fromLocalInput(to) }).headline)
+    })
+    return () => { alive = false }
+  }, [from, to, raw])
+
+  async function downloadPdf() {
+    if (!selectedEventId || pdfBusy) return
+    setPdfBusy(true); setPdfMsg('Making the report…')
+    try {
+      const [{ loadReportData, computeReport }, { downloadEventReport }] = await Promise.all([
+        import('../../lib/eventReport'), import('../../lib/eventReportPdf'),
+      ])
+      const d = await loadReportData(supabase, selectedEventId) // fresh: the latest orders
+      setRaw(d)
+      const R = computeReport(d, { from: fromLocalInput(from), to: fromLocalInput(to) })
+      const doc = await downloadEventReport(R, { source: isLaptopOrigin() ? 'laptop' : 'cloud' })
+      setPdfMsg(`Downloaded: ${doc.getNumberOfPages()} pages, ${R.headline.received} orders. Look in the Downloads folder.`)
+    } catch (e) {
+      setPdfMsg('Could not make the PDF: ' + (e.message || e))
+    }
+    setPdfBusy(false)
+  }
+
   async function loadReport(evId) {
     setLoading(true); setData(null)
+    loadStandard(evId)
     const ev = allEvents.find(e=>e.id===evId) || eventData
     setEventData(ev)
     const [ordersRes, sosRes, fbRes, waitersRes] = await Promise.all([
@@ -77,47 +129,6 @@ export default function ReportsDashboard({ eventData: defaultEvent, onEventChang
     const avgRating = fb.length ? (fb.reduce((s,f)=>s+(f.rating||0),0)/fb.length).toFixed(1) : null
     setData({ orders, sos, fb, ws, stats:{ total:orders.length, delivered, cancelled, active }, tableStats:Object.values(tableMap).sort((a,b)=>a.table-b.table), itemStats:Object.values(itemMap).sort((a,b)=>b.qty-a.qty), captainStats:Object.values(captainMap).sort((a,b)=>b.orders-a.orders), avgRating })
     setLoading(false)
-  }
-
-  function printReport() {
-    if (!data||!eventData) return
-    const dateStr = new Date(eventData.date||Date.now()).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})
-    const now = new Date().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',hour12:true})
-    const w = window.open('','_blank')
-    w.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Event Report — ${eventData.name}</title>
-<style>body{font-family:Arial,sans-serif;font-size:13px;padding:24px;color:#111;max-width:800px;margin:0 auto}h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:20px 0 8px;border-bottom:1px solid #ddd;padding-bottom:4px}.meta{color:#666;font-size:12px;margin-bottom:20px;line-height:1.8}.stat-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px}.stat{background:#f5f5f5;border-radius:8px;padding:12px;text-align:center}.stat-num{font-size:24px;font-weight:bold;color:#E8890C}.stat-label{font-size:11px;color:#666;margin-top:4px}table{width:100%;border-collapse:collapse;margin-bottom:20px}th{background:#f0f0f0;text-align:left;padding:8px 10px;font-size:12px}td{padding:8px 10px;border-bottom:1px solid #eee;font-size:12px}.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:bold}.g{background:#dcfce7;color:#16a34a}.r{background:#fee2e2;color:#dc2626}.y{background:#fef9c3;color:#ca8a04}@media print{body{padding:8px}}</style>
-</head><body>
-<h1>Janu's Smart Serve — Event Report</h1>
-<div class="meta">
-  <strong>${eventData.name}</strong><br>
-  📍 Venue: ${eventData.venue||'—'}<br>
-  📅 Date: ${dateStr}<br>
-  🍽️ Catering: ${eventData.catering_company||'—'}<br>
-  🪑 Tables: ${eventData.number_of_tables||'—'}<br>
-  🕐 Report generated: ${now}
-</div>
-<div class="stat-grid">
-  <div class="stat"><div class="stat-num">${data.stats.total}</div><div class="stat-label">Total Orders</div></div>
-  <div class="stat"><div class="stat-num" style="color:#16a34a">${data.stats.delivered}</div><div class="stat-label">Delivered</div></div>
-  <div class="stat"><div class="stat-num" style="color:#d97706">${data.stats.active}</div><div class="stat-label">Active</div></div>
-  <div class="stat"><div class="stat-num" style="color:#dc2626">${data.stats.cancelled}</div><div class="stat-label">Cancelled</div></div>
-</div>
-${data.avgRating?'<p>⭐ Avg Guest Rating: <strong>'+data.avgRating+'/5</strong> from '+data.fb.length+' responses</p>':''}
-<h2>Table-wise Summary</h2>
-<table><tr><th>Table</th><th>Waiter</th><th>Orders</th><th>Items</th><th>Delivered</th><th>Cancelled</th></tr>
-${data.tableStats.map(t=>'<tr><td><strong>Table '+t.table+'</strong></td><td>'+(t.waiter||'—')+'</td><td>'+t.orders+'</td><td>'+t.items+'</td><td><span class="badge g">'+t.delivered+'</span></td><td><span class="badge r">'+t.cancelled+'</span></td></tr>').join('')}
-</table>
-${data.captainStats?.length ? '<h2>Captain-wise Summary</h2><table><tr><th>Captain</th><th>Orders</th><th>Items</th><th>Delivered</th><th>Cancelled</th></tr>'+data.captainStats.map(c=>'<tr><td><strong>'+c.name+'</strong></td><td>'+c.orders+'</td><td>'+c.items+'</td><td><span class="badge g">'+c.delivered+'</span></td><td><span class="badge r">'+c.cancelled+'</span></td></tr>').join('')+'</table>' : ''}
-<h2>Most Ordered Dishes</h2>
-<table><tr><th>#</th><th>Dish</th><th>Qty</th></tr>
-${data.itemStats.slice(0,15).map((item,i)=>'<tr><td>'+( i+1)+'</td><td>'+item.name+'</td><td><strong>'+item.qty+'</strong></td></tr>').join('')}
-</table>
-<h2>SOS / Service Requests (${data.sos.length})</h2>
-${data.sos.length===0?'<p style="color:#888">None.</p>':'<table><tr><th>Type</th><th>Items</th><th>Table</th><th>Time</th><th>Status</th></tr>'+data.sos.map(s=>'<tr><td>'+s.request_type?.replace(/_/g,' ')+'</td><td>'+((s.sos_request_items||[]).map(li=>li.item_name+' x'+li.quantity).join(', ')||'-')+'</td><td>Table '+(s.tables?.table_number??s.table_number??'?')+'</td><td>'+new Date(s.created_at).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',hour12:true})+'</td><td><span class="badge '+(s.status==='resolved'?'g':s.status==='acknowledged'?'y':'r')+'">'+s.status+'</span></td></tr>').join('')+'</table>'}
-${data.fb.length>0?'<h2>Guest Feedback</h2><table><tr><th>Name</th><th>Rating</th><th>Comment</th></tr>'+data.fb.map(f=>'<tr><td>'+(f.guest_name||'Anonymous')+'</td><td>'+'⭐'.repeat(f.rating||0)+'</td><td>'+(f.comment||'—')+'</td></tr>').join('')+'</table>':''}
-<div style="margin-top:32px;text-align:center;font-size:11px;color:#aaa">Generated by Janu's Smart Serve · ${new Date().toLocaleString('en-IN')}</div>
-</body></html>`)
-    w.document.close(); w.focus(); setTimeout(()=>{ w.print(); w.close() },400)
   }
 
   async function exportCSV() {
@@ -203,6 +214,7 @@ ${data.fb.length>0?'<h2>Guest Feedback</h2><table><tr><th>Name</th><th>Rating</t
 
   return (
     <div>
+      <CloudUploadPanel />
       {/* Event selector */}
       <div style={{ background:'#fff',borderRadius:16,padding:'14px 16px',marginBottom:16,boxShadow:'var(--shadow)' }}>
         <div style={{ fontSize:13,fontWeight:700,color:'var(--ink2)',marginBottom:8 }}>Select Event for Report</div>
@@ -228,11 +240,40 @@ ${data.fb.length>0?'<h2>Guest Feedback</h2><table><tr><th>Name</th><th>Rating</t
                 {eventData.number_of_tables && <div style={{ fontSize:13,color:'var(--ink2)' }}>🪑 {eventData.number_of_tables} tables</div>}
               </div>
               <div style={{ display:'flex',flexDirection:'column',gap:8 }}>
-                <button onClick={printReport} style={{ background:'var(--ink)',color:'#fff',border:'none',borderRadius:10,padding:'8px 14px',fontSize:13,fontWeight:700 }}>🖨 Print PDF</button>
+                <button onClick={downloadPdf} disabled={pdfBusy} data-testid="report-pdf" style={{ background:'var(--ink)',color:'#fff',border:'none',borderRadius:10,padding:'8px 14px',fontSize:13,fontWeight:700,opacity:pdfBusy?0.6:1 }}>{pdfBusy ? '⏳ Making PDF…' : '📄 Download PDF report'}</button>
                 <button onClick={exportCSV} style={{ background:'#F0FDF4',border:'1px solid #BBF7D0',color:'#16A34A',borderRadius:10,padding:'8px 14px',fontSize:13,fontWeight:700 }}>📊 CSV</button>
                 <button onClick={() => loadReport(selectedEventId)} style={{ background:'var(--bg)',border:'1px solid var(--line)',borderRadius:10,padding:'8px 14px',fontSize:13,fontWeight:600 }}>↻ Refresh</button>
               </div>
             </div>
+          </div>
+
+          {/* The standard report: the same numbers as the PDF */}
+          <div style={{ background:'#fff',borderRadius:16,padding:'14px 16px',marginBottom:16,boxShadow:'var(--shadow)' }} data-testid="report-glance">
+            <div style={{ display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:8 }}>
+              <div style={{ fontWeight:800,fontSize:16 }}>At a glance <span style={{ fontWeight:600,fontSize:12,color:'var(--ink2)' }}>(same numbers as the PDF report)</span></div>
+              <div style={{ display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',fontSize:12,color:'var(--ink2)' }}>
+                Orders from <input type="datetime-local" value={from} onChange={e => setFrom(e.target.value)} data-testid="report-from" style={{ border:'1px solid var(--line)',borderRadius:8,padding:'4px 6px',fontSize:12 }} />
+                to <input type="datetime-local" value={to} onChange={e => setTo(e.target.value)} style={{ border:'1px solid var(--line)',borderRadius:8,padding:'4px 6px',fontSize:12 }} />
+                {(from || to) && <button onClick={() => { setFrom(''); setTo('') }} style={{ border:'1px solid var(--line)',background:'#fff',borderRadius:8,padding:'4px 8px',fontSize:12 }}>All</button>}
+                {glance?.first && !from && <button onClick={() => setFrom(toLocalInput(glance.first))} style={{ border:'none',background:'none',color:'#2563EB',fontSize:12,fontWeight:700 }}>set a start time…</button>}
+              </div>
+            </div>
+            {!glance ? <div style={{ fontSize:13,color:'var(--ink2)',marginTop:8 }}>{pdfMsg || 'Counting…'}</div> : (
+              <div style={{ display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(120px,1fr))',gap:8,marginTop:10 }}>
+                {[['Orders received', glance.received, '#1F2A44'], ['Accepted', glance.accepted, '#2563EB'], ['Delivered', glance.delivered, '#16A34A'],
+                  ['Cancelled', glance.cancelled, '#DC2626'], ['Still open', glance.open, '#D97706'], ['Plates served', glance.platesServed, '#16A34A'],
+                  ['Plates cancelled', glance.platesCancelled, '#DC2626'], ['KOTs', glance.kots, '#1F2A44'],
+                  ['Typical wait', glance.wait.median == null ? '-' : (glance.wait.median < 10 ? glance.wait.median.toFixed(1) : Math.round(glance.wait.median)) + ' min', '#1F2A44'],
+                  ['Within 5 min', glance.wait.within5 == null ? '-' : Math.round(glance.wait.within5 * 100) + '%', '#16A34A']].map(([l, v, c]) => (
+                  <div key={l} style={{ background:'#FAF8F2',borderRadius:10,padding:'8px 10px' }}>
+                    <div style={{ fontSize:20,fontWeight:800,color:c }}>{v}</div>
+                    <div style={{ fontSize:11,color:'var(--ink2)',fontWeight:600 }}>{l}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {glance?.excluded > 0 && <div style={{ fontSize:12,color:'var(--ink2)',marginTop:6 }}>{glance.excluded} order(s) outside the chosen time are left out.</div>}
+            {pdfMsg && glance && <div style={{ fontSize:12.5,fontWeight:700,marginTop:8,color: pdfMsg.startsWith('Could') ? '#B91C1C' : '#15803D' }} data-testid="report-msg">{pdfMsg}</div>}
           </div>
 
           {/* Stats */}

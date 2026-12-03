@@ -1,6 +1,7 @@
 import LaptopServerSwitch from '../LaptopServerSwitch'
 import { isLaptopOrigin } from '../../lib/serverSwitch'
 import { useKitInfo, mb } from '../../lib/kitInfo'
+import CloudUploadPanel from './CloudUploadPanel'
 
 /* Control tab, every event type: the Offline Kit. If the venue internet is bad,
    one laptop on the event router runs the whole event (tablets, kitchen
@@ -18,7 +19,7 @@ const STEPS = [
   ['At the venue, if the internet is bad', '"2 Refresh Event Data" (if there is any internet), then "3 Start Local Server" (it also opens the desk on the laptop) and, for network kitchen printers, "4 Start Print Hub". Move every device to the laptop together and stay there until the end.'],
   ['Printing to a USB printer', 'Make the KOT printer the laptop\'s default printer. The desk window that "3 Start Local Server" or "6 Open Desk" opens prints each KOT by itself as soon as a waiter is assigned, without the print dialog. "6 Open Desk" without the Local Server opens the cloud desk the same way, for normal days.'],
   ['Moving the devices', 'Tablets with some internet show "Laptop server is on" on the sign-in and set-up screens: Use laptop server + supervisor PIN. Otherwise Device > supervisor PIN > Use laptop server (the address is filled in, or Search this Wi-Fi). Kitchen screens: menu > Use laptop server. This desk: the switch below. Sign-ins and tables are kept; devices follow the laptop if its address changes; KOT numbers jump by 100.'],
-  ['After the event, with internet', '"5 Upload to Cloud" sends every order, KOT and dish taken on the laptop to the cloud.'],
+  ['After the event, with internet', 'The laptop uploads by itself every few seconds whenever it has internet, and once more when its server window is closed. "5 Upload to Cloud" sends anything left and then checks the cloud against the laptop: orders received, accepted, delivered, cancelled, dishes and KOTs must match exactly. An older kit folder: drop it on "5 Upload to Cloud" (Windows).'],
 ]
 
 export default function OfflineKitCard() {
@@ -35,6 +36,7 @@ export default function OfflineKitCard() {
         Node.js. No password is needed: the kit already carries this system's address and public key.
       </div>
 
+      <div style={{ marginTop: 10 }}><CloudUploadPanel /></div>
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', margin: '12px 0 4px' }}>
         {onLaptop ? (
           <div style={{ ...hint, fontWeight: 700 }}>This desk is on the laptop server. Download the kit from the Control tab on the cloud.</div>
@@ -62,7 +64,8 @@ export default function OfflineKitCard() {
       <div style={{ ...hint, background: '#F0FDFA', border: '1px solid #99F6E4', borderRadius: 10, padding: '8px 12px', margin: '8px 0 12px' }}>
         <b>Several events:</b> one laptop can carry all the events of a day (choose 1,2 in Prepare Event). Events at
         different venues: one laptop for each venue. Never run two laptops for the same event. Make menu, kitchen and
-        staff changes in the cloud before Prepare Event: changes made on the laptop are not uploaded.
+        staff changes in the cloud before Prepare Event. Captains, runners and dishes added or changed on the laptop
+        during the event are uploaded with the orders.
       </div>
 
       <div style={{ borderTop: '1px solid var(--line)', paddingTop: 12 }}>

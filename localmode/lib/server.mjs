@@ -17,7 +17,7 @@ import {
   isDevSnapshot, DEV_BANNER,
 } from './common.mjs'
 import { refuseRoot, pgBins, startPostgres, stopPostgres, pgAnswers, startPostgrest, stopChild, postgrestPath, killStalePostgrest } from './runtime.mjs'
-import { countPending, describeUpload, lastUpload } from './upload.mjs'
+import { countPending, describeUpload, lastUpload, uploadAll, cloudAnswers } from './upload.mjs'
 import { updatePrinthubConfig } from './printhub.mjs'
 import { prepareApp } from './data.mjs'
 import { openDesk } from './desk.mjs'
@@ -404,6 +404,14 @@ export async function startCommand({ kotJump = null } = {}) {
       }
       if (p === '/__ss/ping') return sendJson(res, 200, { ok: true, app: 'smartserve-local' })
       if (p === '/__ss/health') return sendJson(res, 200, health())
+      // The desk's "Upload to cloud now": a full upload with the check against the cloud.
+      if (p === '/__ss/upload' && req.method === 'POST') {
+        if (dev) return sendJson(res, 200, { started: false, why: 'test mode: nothing is ever sent to the cloud' })
+        if (!hasCloudApi(cfg)) return sendJson(res, 200, { started: false, why: 'no cloud key in config.json' })
+        if (state.uploading) { state.verifyNext = true; return sendJson(res, 200, { started: false, why: 'an upload is running - the check follows it' }) }
+        backgroundUpload(true)
+        return sendJson(res, 202, { started: true })
+      }
       // For the app's "use the laptop server" check: is this a Smart Serve local server, and with which events?
       if (p === '/ss-local.json') {
         return sendJson(res, 200, { local: true, app: 'smartserve-local', mode: dev ? 'dev' : 'event', startedAt: state.startedAt, port: cfg.port, events: snap.events })
@@ -619,12 +627,14 @@ export async function startCommand({ kotJump = null } = {}) {
 
   // ---------------------------------------------------------- background upload
   // Runs as a separate process so a problem there can never touch the service.
-  function backgroundUpload() {
+  function backgroundUpload(verify = false) {
     if (dev) return // test database: nothing ever goes to the cloud
     if (state.stopping || state.uploading || !hasCloudApi(cfg)) return
+    if (state.verifyNext) { verify = true; state.verifyNext = false }
     state.uploading = true
     let out = ''
-    const child = spawn(process.execPath, [path.join(HERE, 'ss-local.mjs'), 'upload', '--background'], { cwd: HERE, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+    const args = [path.join(HERE, 'ss-local.mjs'), 'upload', '--background', ...(verify ? ['--verify'] : [])]
+    const child = spawn(process.execPath, args, { cwd: HERE, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
     state.uploadChild = child
     child.stdout.on('data', (d) => { out += d })
     child.stderr.on('data', (d) => { out += d })
@@ -634,7 +644,13 @@ export async function startCommand({ kotJump = null } = {}) {
       state.uploading = false
       state.uploadChild = null
       const line = out.split(/\r?\n/).reverse().find((l) => l.startsWith('@@RESULT '))
-      try { state.upload = JSON.parse(line.slice(9)) } catch {
+      try {
+        const r = JSON.parse(line.slice(9))
+        // keep the last check against the cloud on screen until a newer one
+        if (!r.verify && state.upload?.verify && !r.error) { r.verify = state.upload.verify; r.verifyAt = state.upload.verifyAt }
+        else if (r.verify) r.verifyAt = r.at
+        state.upload = r
+      } catch {
         state.upload = { at: new Date().toISOString(), error: `upload stopped (code ${code}) - see data/logs`, offline: false }
         logLine('server', `background upload output: ${out.slice(-2000)}`)
       }
@@ -694,6 +710,28 @@ export async function startCommand({ kotJump = null } = {}) {
   }
 
   // ---------------------------------------------------------- stop
+  // Closing the server with internet: whatever the cloud does not have yet goes
+  // up first (at most 2 minutes), with the check against the cloud. Without
+  // internet nothing waits: "5 Upload to Cloud" (or the next start) sends it.
+  async function finalUpload() {
+    if (dev || !hasCloudApi(cfg)) return
+    let pending = 0
+    try { pending = (await countPending(pool, events)).total } catch { return }
+    if (!pending) return
+    console.log(`${pending} change(s) are not in the cloud yet.`)
+    if (!(await cloudAnswers(cfg.cloud, 4000))) {
+      console.log('No internet: they stay safe on this laptop. Run "5 Upload to Cloud" when there is internet.')
+      return
+    }
+    console.log('Sending them to the cloud before stopping (up to 2 minutes)...')
+    const r = await Promise.race([
+      uploadAll(pool, cfg.cloud, events, { verify: true }).catch((e) => ({ error: e.message })),
+      new Promise((resolve) => setTimeout(() => resolve({ error: 'took too long' }), 120000)),
+    ])
+    if (r.error) console.log(`Upload not finished (${r.error}). Run "5 Upload to Cloud" when there is internet.`)
+    else console.log(`Upload: ${describeUpload(r)}${r.pending ? ` - still to send: ${r.pending}` : ''}`)
+  }
+
   let statusTimer, uploadTimer, firstUpload, announceTimer
   async function shutdown(sig) {
     if (state.stopping) { console.log('Still stopping - please wait a moment...'); return }
@@ -708,6 +746,7 @@ export async function startCommand({ kotJump = null } = {}) {
     if (state.uploadChild) try { state.uploadChild.kill() } catch { /* gone */ }
     server.close()
     server.closeAllConnections?.()
+    await finalUpload().catch((e) => logLine('server', `final upload: ${e.stack || e}`))
     await stopChild(state.api)
     await pool.end().catch(() => {})
     const ok = await stopPostgres(pgb)

@@ -180,8 +180,21 @@ AT THE VENUE
     the laptop - that is expected.
 
 AFTER THE EVENT (with internet)
- 8. Close the Local Server and Print Hub windows${mac ? ' (Ctrl+C)' : ''}, then
-    "5 Upload to Cloud". Wait for "Everything on this laptop is now in the cloud."
+ 8. Close the Local Server and Print Hub windows (Ctrl+C). With internet the
+    server sends its last changes before it stops. Then "5 Upload to Cloud":
+    it sends anything left and checks the cloud against this laptop (orders
+    received, accepted, delivered, cancelled, dishes, KOTs). Wait for
+    "RESULT: the cloud matches this laptop exactly" and
+    "Everything on this laptop is now in the cloud."
+    The laptop also uploads by itself every few seconds whenever it has
+    internet during the event.
+${mac ? '' : `    An older kit folder (another laptop, an earlier event): drag that whole
+    folder onto "5 Upload to Cloud" - its event is uploaded and checked the same way.
+`}
+ REPORT: Admin > Reports > "Download PDF report" makes the standard event
+    report (orders, delivery times, courses, every dish, tables, captains,
+    runners, cancellations, feedback). It works on the laptop too, without
+    internet, and gives the same numbers from the cloud after the upload.
 
 PRINTING
  - USB printer on this laptop (guest and captain events): make the KOT
@@ -205,7 +218,8 @@ ${mac
 
 GOOD TO KNOW
  - Make menu, kitchen, printer and staff changes in the cloud BEFORE
-   "1 Prepare Event". Changes made on the laptop are not uploaded.
+   "1 Prepare Event". Captains, runners and dishes added or changed on the
+   laptop during the event are uploaded with the orders.
  - Several events on one day: one laptop can carry all of them (type 1,2).
    Events at different venues: one laptop for each venue. Never run two
    laptops for the same event.

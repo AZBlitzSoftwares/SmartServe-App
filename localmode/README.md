@@ -196,8 +196,17 @@ every minute. "cloud not reachable" is normal without internet - it keeps trying
 
 1. Wait until the Print Hub has nothing left to print.
 2. Press **Ctrl+C** in the Local Server window (and in the Print Hub window).
-3. With internet, double-click **Upload to Cloud**. Wait for
-   **"Everything on this laptop is now in the cloud."** Running it again is harmless.
+   With internet, the server sends its last changes before it stops (at most 2 minutes).
+3. With internet, double-click **Upload to Cloud**. It sends anything left, then reads the event back
+   from the cloud and compares it with the laptop row by row (orders received, accepted, delivered,
+   cancelled, dish lines, plates, KOTs). Wait for **"RESULT: the cloud matches this laptop exactly"**
+   and **"Everything on this laptop is now in the cloud."** Running it again is harmless.
+   The desk on the laptop shows the same check (Reports or Control tab: "Upload to cloud now").
+4. Another kit folder (another laptop, an earlier event, an older kit): Windows - drag that whole
+   folder onto **5 Upload to Cloud**; Mac / Terminal - `node ss-local.mjs upload "<that folder>"`.
+   Its event is uploaded with this kit's upload and checked the same way.
+5. The standard event report: Admin > Reports > **Download PDF report** (works on the laptop too,
+   without internet; the same numbers come from the cloud after the upload).
 
 ---
 
@@ -207,13 +216,18 @@ Sync is **one way**: laptop -> cloud. Two-way sync is a later phase.
 
 - Anything changed **on the cloud** after Prepare Event / Refresh Event Data does not reach the laptop.
   That is why all devices switch together and stay on Plan B.
-- Uploaded: tables, orders, dishes ordered, KOTs, help/SOS requests, chat messages, feedback and carts
+- Uploaded: captains, runners (waiters), menu categories and dishes added or changed on the laptop
+  (first, because the orders point at them), tables, orders, dishes ordered, KOTs, help/SOS requests, chat messages, feedback and carts
   (a cart cleared on the laptop is removed from the cloud too); on Smart Serve Maestro events also the
   held and fired dishes, firings and seated covers, and both barkers' KOT numbers. Deleting anything else on the laptop is
   not copied.
-- **Not uploaded**: changes to the event, menu, kitchens, captains or waiters made on the laptop
-  (Event Manager / Control). Make set-up changes on the cloud, then Refresh. Uploading pictures or
-  videos does not work on the laptop.
+- A captain name the cloud already uses for another captain is saved there as "Name (2)". A runner,
+  table or dish the cloud already has under another id is matched to the cloud's row, and the orders
+  are sent pointing at it. An order the cloud already had (the same tablet order placed there just
+  before the switch-over) keeps the cloud's copy.
+- **Not uploaded**: changes to the event settings and kitchens made on the laptop (Event Manager /
+  Control). Make set-up changes on the cloud, then Refresh. Uploading pictures or videos does not
+  work on the laptop (the dishes keep the cloud's photos).
 - A KOT still waiting for its printer is uploaded once printed. A KOT that failed to print is uploaded
   as "skipped", so a Print Hub on the cloud never prints it again.
 - Live updates (realtime) are off on the laptop; every screen refreshes itself every few seconds instead.
@@ -272,7 +286,7 @@ No Docker, no Supabase CLI.
 node ss-local.mjs prepare [--force]              full download (schema rebuilt, data, media, app)
 node ss-local.mjs prepare --refresh              data only, schema kept (guards unsent local changes)
 node ss-local.mjs start [--kot-jump N]           N defaults to 100 (0 in test mode), 0 = off
-node ss-local.mjs upload [--all]                 --all re-sends every row (idempotent)
+node ss-local.mjs upload [--all] [kit folder]   --all re-sends every row (idempotent); a kit folder uploads that folder's event
 node ss-local.mjs status
 node ss-local.mjs printhub [Print Hub options]   ../printhub/printhub.mjs --server local
 
