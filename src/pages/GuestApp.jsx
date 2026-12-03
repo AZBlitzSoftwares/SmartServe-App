@@ -15,6 +15,7 @@ import MenuScreen from '../components/guest/MenuScreen'
 import CartDrawer from '../components/guest/CartDrawer'
 import GenieScreen from '../components/guest/GenieScreen'
 import { getDeviceId } from '../lib/deviceId'
+import { watchChanges } from '../lib/liveRev'
 import OrderStatus from '../components/guest/OrderStatus'
 import SOSPanel from '../components/guest/SOSPanel'
 import OrderHistory from '../components/guest/OrderHistory'
@@ -72,6 +73,8 @@ export default function GuestApp() {
   // that bottom strip belongs to the order bar.
   const [chatToast, setChatToast] = useState(null)
   const [cart, setCart] = useState([])
+  const [cartGone, setCartGone] = useState(null)        // dishes hidden at the desk, taken out of the cart
+  const [releasedNote, setReleasedNote] = useState('')  // shown on set-up after a Release at the desk
   const [activeOrders, setActiveOrders] = useState([])
   // Delivered / cancelled in the last hour: Track keeps showing them (with their times)
   const [doneOrders, setDoneOrders] = useState([])
@@ -568,10 +571,11 @@ export default function GuestApp() {
       } catch (e) { /* offline */ }
     }
     check()
-    const t = setInterval(check, 60000)
+    // laptop: as soon as captains change there (v2.20); cloud: every minute, as before
+    const stopWatch = watchChanges(check, { part:'staff', cloudMs:60000, everyMs:2000, safetyMs:60000 })
     const vis = () => { if (document.visibilityState === 'visible') check() }
     document.addEventListener('visibilitychange', vis)
-    return () => { stop = true; clearInterval(t); document.removeEventListener('visibilitychange', vis) }
+    return () => { stop = true; stopWatch(); document.removeEventListener('visibilitychange', vis) }
   }, [captain?.id])
 
   // The Update button is for staff: guest screens update quietly at a safe moment
@@ -866,8 +870,9 @@ export default function GuestApp() {
           { event: 'UPDATE', schema: 'public', table: 'events', filter: 'id=eq.' + id },
           () => refreshEvent(id))
       .subscribe()
-    const poll = setInterval(() => refreshEvent(id), 60000)
-    return () => { supabase.removeChannel(sub); clearInterval(poll) }
+    // laptop (no realtime there): as soon as the event changes (v2.20); cloud: every minute
+    const stop = watchChanges(() => refreshEvent(id), { part:'event', cloudMs:60000, everyMs:2000, safetyMs:60000 })
+    return () => { supabase.removeChannel(sub); stop() }
   }, [eventData?.id])
 
   // Watch active orders
@@ -989,6 +994,61 @@ export default function GuestApp() {
     return () => clearInterval(t)
   }, [tableData?.id])
 
+  /* Released at the desk (Control › Tables, or Events): this tablet leaves
+     its table at once and goes back to table set-up, instead of carrying on
+     as that table (v2.20). Also when another tablet has taken the number
+     after this one was silent for an hour.
+     Only a change seen here counts: the claim must have been this tablet's
+     while it watched. A claim recorded under another server's device id
+     (set up on the cloud before the laptop) never looks like a release.
+     Laptop: checked as soon as any table's tablet changes (2 s); cloud: every
+     20 s and when the screen wakes. A failed check changes nothing. */
+  useEffect(() => {
+    if (!tableData?.id || captain) return
+    const deviceId = getDeviceId()
+    const id = tableData.id
+    const num = tableNumber ?? tableData.table_number
+    let sawMine = false
+    let stop = false
+    async function check() {
+      try {
+        const { data, error } = await supabase.from('tables').select('id, claimed_by_device').eq('id', id).maybeSingle()
+        if (stop || error || !data) return
+        if (data.claimed_by_device === deviceId) { sawMine = true; return }
+        if (!sawMine) return
+        stop = true
+        setReleasedNote('This tablet was released from Table ' + num + ' at the desk. Set it up for a table again.')
+        clearGuestKeys()
+        setTableData(null); setTableNumber(null)
+        setCart([]); setActiveOrders([]); setDoneOrders([])
+        setCartOpen(false); setShowSOS(false); setShowHistory(false); setShowFeedback(false); setShowContact(false)
+        goTo('setup')
+      } catch { /* no answer: try again next time */ }
+    }
+    check()
+    const stopWatch = watchChanges(check, { part:'tables', cloudMs:20000, everyMs:2000, safetyMs:30000 })
+    const vis = () => { if (document.visibilityState === 'visible') check() }
+    document.addEventListener('visibilitychange', vis)
+    return () => { stop = true; stopWatch(); document.removeEventListener('visibilitychange', vis) }
+  }, [tableData?.id, captain])  // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* A dish hidden at the desk leaves the cart as well: hidden usually means
+     sold out, and it must not be ordered after all (v2.20). The menu screen
+     reports what it shows after every successful load. */
+  const pruneCart = useCallback(available => {
+    if (!Array.isArray(available) || available.length === 0) return
+    const ok = new Set(available.map(i => i.id))
+    const gone = (cartRef.current || []).filter(c => !ok.has(c.id))
+    if (!gone.length) return
+    setCart(prev => prev.filter(c => ok.has(c.id)))
+    setCartGone(gone.map(c => c.name).filter(Boolean))
+  }, [])
+  useEffect(() => {
+    if (!cartGone) return
+    const t = setTimeout(() => setCartGone(null), 9000)
+    return () => clearTimeout(t)
+  }, [cartGone])
+
   const closeContact = useCallback(() => setShowContact(false), [])
 
   const IDLE_MS = 5 * 60 * 1000
@@ -1100,9 +1160,9 @@ export default function GuestApp() {
   // Lists self-service events only. "Captain? Sign in here ->" appears
   // there when a Captain Service event is running today.
   if (appState === 'setup') return (
-    <SetupScreen onSetupComplete={handleSetupComplete}
+    <SetupScreen onSetupComplete={(...a) => { setReleasedNote(''); handleSetupComplete(...a) }}
       currentTableNumber={tableNumber} currentEventId={eventData?.id}
-      onSwitchToCaptain={toCaptainSignIn} />
+      onSwitchToCaptain={toCaptainSignIn} notice={releasedNote} />
   )
 
   // ss-maestro: a captain at a Maestro event works only on the Maestro
@@ -1164,6 +1224,7 @@ export default function GuestApp() {
           onChat={() => setChatOpen(true)} chatUnread={chatUnread}
           captainTable={captainTable} onCaptainBack={captainBackToGrid}
           cart={cart} addToCart={addToCart} removeFromCart={removeFromCart}
+          onMenuItems={pruneCart}
           cartCount={cartCount} isOnline={isOnline}
           onShowSOS={() => setShowSOS(true)}
           onShowHistory={() => setShowHistory(true)}
@@ -1237,6 +1298,16 @@ export default function GuestApp() {
           minimized={!chatOpen} unread={chatUnread} hidePill
           bottomOffset={cartCount > 0 ? 96 : 78}
           onToggle={() => setChatOpen(o => !o)} />
+      )}
+
+      {/* v2.20: dishes hidden at the desk were taken out of the cart */}
+      {cartGone && cartGone.length > 0 && (
+        <div data-testid="cart-gone" onClick={() => setCartGone(null)}
+          style={{ position:'fixed', left:'50%', bottom:96, transform:'translateX(-50%)', zIndex:400,
+            width:'min(92vw, 520px)', background:'#1A0A0A', color:'#fff', borderRadius:16, padding:'12px 16px',
+            boxShadow:'0 12px 36px rgba(0,0,0,0.35)', fontSize:14, fontWeight:700, lineHeight:1.45, textAlign:'center' }}>
+          {cartGone.join(', ')} {cartGone.length === 1 ? 'is' : 'are'} no longer available and {cartGone.length === 1 ? 'was' : 'were'} taken out of the cart.
+        </div>
       )}
 
       {/* ss-chat-toast - a supervisor message arriving while the captain is

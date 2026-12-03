@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { supabase } from '../../lib/supabase'
 import { readMenu, saveMenu } from '../../lib/cache'
+import { watchChanges } from '../../lib/liveRev'
 import janusLogo from '../../assets/janus_logo.jpg'
 import { Loc, Bi } from '../MenuLang'
 import { useLocal } from '../menuLangCtx'
@@ -263,7 +264,7 @@ function MenuModal({ categories, items, onSelect, courseTiles, courseNow, onSele
   )
 }
 
-export default function MenuScreen({ tableNumber, eventData, cart, addToCart, removeFromCart, cartCount, isOnline, onShowSOS, onShowHistory, onShowStatus, hasActiveOrders, showFeedbackBubble, onFeedbackBubbleClick, onShowFeedback, onShowContact, menuSheetOpen, setMenuSheetOpen, onBack, captain, onSwitchCaptain, captainTable, onCaptainBack, onChat, chatUnread = 0 }) {
+export default function MenuScreen({ tableNumber, eventData, cart, addToCart, removeFromCart, onMenuItems, cartCount, isOnline, onShowSOS, onShowHistory, onShowStatus, hasActiveOrders, showFeedbackBubble, onFeedbackBubbleClick, onShowFeedback, onShowContact, menuSheetOpen, setMenuSheetOpen, onBack, captain, onSwitchCaptain, captainTable, onCaptainBack, onChat, chatUnread = 0 }) {
   // ss-menu-cache. Start from the last menu this device saw for the event
   // (src/lib/cache.js), so the dishes show at once. The fresh fetch below
   // always runs on open and replaces it.
@@ -308,14 +309,18 @@ export default function MenuScreen({ tableNumber, eventData, cart, addToCart, re
     // Always fetch on open, even with a cached menu on screen: sold-out and
     // hidden dishes must drop off.
     loadMenu()
-    // Real-time updates when supervisor hides/shows items
+    // Real-time updates when supervisor hides/shows items (cloud). A category
+    // or a whole course is hidden through menu_categories.
     const sub = supabase.channel('menu-realtime-'+eventData.id)
       .on('postgres_changes', { event:'UPDATE', schema:'public', table:'menu_items' }, () => loadMenu(false))
       .on('postgres_changes', { event:'INSERT', schema:'public', table:'menu_items' }, () => loadMenu(false))
+      .on('postgres_changes', { event:'UPDATE', schema:'public', table:'menu_categories' }, () => loadMenu(false))
       .subscribe()
-    // Also poll every 15s as fallback
-    const poll = setInterval(() => loadMenu(false), 15000)
-    return () => { supabase.removeChannel(sub); clearInterval(poll) }
+    // Event laptop (no realtime there): its change counter for the menu is
+    // asked every 2 s and the menu reloads as soon as a dish, category or
+    // course is hidden or shown (v2.20). Cloud: a reload every 15 s as well.
+    const stop = watchChanges(() => loadMenu(false), { part:'menu', cloudMs:15000, everyMs:2000, safetyMs:60000 })
+    return () => { supabase.removeChannel(sub); stop() }
   }, [eventData?.id])
 
   async function loadMenu(showSpinner = true) {
@@ -344,6 +349,8 @@ export default function MenuScreen({ tableNumber, eventData, cart, addToCart, re
     appliedRef.current = seq
     const freshCats = sortCategories(cats||[])
     const freshItems = menuItems||[]
+    // what can be ordered now: a dish hidden at the desk leaves the cart too
+    if (onMenuItems) { try { onMenuItems(freshItems) } catch { /* the menu itself is unaffected */ } }
     const json = saveMenu(eventId, freshCats, freshItems)
     if (json !== shownRef.current) {
       shownRef.current = json

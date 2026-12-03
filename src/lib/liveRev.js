@@ -12,11 +12,17 @@
 
    watchChanges(onChange, { cloudMs }) returns a stop function.
    everyMs may be a function (asked before each wait). A hidden tab waits
-   hiddenCloudMs / hiddenEveryMs (by default longer: 10 s / 6 s).        */
+   hiddenCloudMs / hiddenEveryMs (by default longer: 10 s / 6 s).
+
+   part (v2.20): watch one part of the laptop's database instead of Live
+   Orders - 'menu' (dishes, categories: Hide / Show), 'event' (the event's
+   settings), 'tables' (a Release at the desk), 'staff' (captains, waiters).
+   A laptop server older than v2.20 has no parts: then the screen reloads
+   every cloudMs, as before.                                              */
 
 const local = typeof window !== 'undefined' ? window.__SS_LOCAL__ : null
 
-export function watchChanges(onChange, { cloudMs = 4000, everyMs = 2000, safetyMs = 15000, hiddenCloudMs = null, hiddenEveryMs = 6000 } = {}) {
+export function watchChanges(onChange, { cloudMs = 4000, everyMs = 2000, safetyMs = 15000, hiddenCloudMs = null, hiddenEveryMs = 6000, part = null } = {}) {
   const ms = v => (typeof v === 'function' ? v() : v)
   let stopped = false
   let last = null
@@ -51,6 +57,11 @@ export function watchChanges(onChange, { cloudMs = 4000, everyMs = 2000, safetyM
         clearTimeout(to)
         let j = null
         if (r.ok) { try { j = await r.json() } catch { j = null } }
+        // one part of the database: that part's own counter
+        if (part && j && typeof j.rev === 'string') {
+          const v = j.parts && j.parts[part]
+          j = typeof v === 'string' ? { rev: v } : null
+        }
         if (!j || typeof j.rev !== 'string') {
           // an older laptop server (no counter): plain reloads, as on the cloud
           if (r.ok || r.status === 404) { noCounter = true; run() }

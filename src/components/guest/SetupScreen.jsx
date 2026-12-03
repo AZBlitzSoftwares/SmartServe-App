@@ -4,6 +4,7 @@ import { getDeviceId, isClaimLive } from '../../lib/deviceId'
 import janusLogo from '../../assets/janus_logo.jpg'
 import { useDeviceTools } from './useDeviceTools'
 import { isCaptainEvent } from './deviceEntry'
+import { watchChanges } from '../../lib/liveRev'
 
 function eventStatus(dateStr) {
   if (!dateStr) return 'planned'
@@ -14,7 +15,7 @@ function eventStatus(dateStr) {
   return 'completed'
 }
 
-export default function SetupScreen({ onSetupComplete, currentTableNumber, currentEventId, onSwitchToCaptain }) {
+export default function SetupScreen({ onSetupComplete, currentTableNumber, currentEventId, onSwitchToCaptain, notice }) {
   const [step, setStep] = useState('pin')      // 'pin' | 'event' | 'table'
   const [pin, setPin] = useState('')
   const [pinError, setPinError] = useState('')
@@ -120,24 +121,38 @@ export default function SetupScreen({ onSetupComplete, currentTableNumber, curre
   // A number is unavailable only when ANOTHER device holds a live claim
   // on it for this event. Our own claim is always reselectable, and a
   // claim that has gone quiet for 30 minutes is free for anyone.
-  async function loadTakenTables(ev) {
-    setTakenTables([])
-    if (!ev?.id) return
-    const { data: rows } = await supabase.from('tables')
+  // keep: refresh in place (the list stays on screen while it reloads)
+  async function loadTakenTables(ev, keep) {
+    if (!keep) setTakenTables([])
+    if (!ev?.id) return null
+    const { data: rows, error } = await supabase.from('tables')
       .select('table_number, claimed_by_device, claimed_at, last_seen_at')
       .eq('event_id', ev.id)
+    if (error) return null
     const blocked = (rows || [])
       .filter(r => isClaimLive(r) && r.claimed_by_device !== deviceId)
       .map(r => r.table_number)
-    setTakenTables(blocked)
+    setTakenTables(prev => (prev.length === blocked.length && prev.every((n, i) => n === blocked[i]) ? prev : blocked))
+    return blocked
   }
+
+  // While the table list is open it follows the desk: a table released there
+  // turns green here at once (laptop: 2 s; cloud: every 5 s) - v2.20.
+  useEffect(() => {
+    if (step !== 'table' || !selectedEvent?.id) return
+    const ev = selectedEvent
+    return watchChanges(() => loadTakenTables(ev, true), { part:'tables', cloudMs:5000, everyMs:2000, safetyMs:15000 })
+  }, [step, selectedEvent?.id])  // eslint-disable-line react-hooks/exhaustive-deps
 
   // Deliberately not a bypass. There is no situation where two tablets
   // should share a table number, so this explains rather than offers.
-  function reclaimTable(tNum) {
+  // It looks again first: the desk may have released it a moment ago.
+  async function reclaimTable(tNum) {
+    const now = await loadTakenTables(selectedEvent, true)
+    if (now && !now.includes(tNum)) { setSelectedTable(tNum); return }
     alert('Table ' + tNum + ' is already in use by another tablet.\n\n' +
-      'Ask the supervisor to release it from Events, then select it again.\n\n' +
-      'It also frees itself automatically if that tablet stays offline for 30 minutes.')
+      'Ask the supervisor to release it (Control › Tables & tablets), then tap it again.\n\n' +
+      'It also frees itself if that tablet stays offline for an hour.')
   }
 
   async function confirmTable() {
@@ -209,6 +224,14 @@ export default function SetupScreen({ onSetupComplete, currentTableNumber, curre
         padding: '32px 28px', width: '100%', maxWidth: 420,
         border: '1px solid rgba(255,255,255,0.1)'
       }}>
+
+        {notice && (
+          <div data-testid="released-note" style={{ background:'rgba(232,137,12,0.15)', border:'1px solid rgba(232,137,12,0.5)',
+            color:'#FCD9A8', borderRadius:12, padding:'10px 14px', fontSize:13.5, fontWeight:700, lineHeight:1.5,
+            textAlign:'center', marginBottom:18 }}>
+            {notice}
+          </div>
+        )}
 
         {/* ── STEP 1: PIN ── */}
         {step === 'pin' && (

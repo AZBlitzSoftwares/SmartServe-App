@@ -9,6 +9,7 @@ import { AutoAssignSetting } from './AutoAssign'
 import OfflineKitCard from './OfflineKitCard'
 import Fold from './Fold'
 import { jumpTo, setFold } from '../../lib/fold'
+import { watchChanges } from '../../lib/liveRev'
 
 /* Table management for the current event.
 
@@ -251,11 +252,11 @@ function TablesSection({ eventData, onEventChange, showTablets }) {
     return () => clearInterval(t)
   }, [])
 
+  // laptop: as soon as a tablet takes or leaves a table (v2.20); cloud: every 30 s
   useEffect(() => {
     if (!eventData?.id) return
-    const poll = setInterval(load, 30000)
-    return () => clearInterval(poll)
-  }, [eventData?.id])
+    return watchChanges(load, { part:'tables', cloudMs:30000, everyMs:2000, safetyMs:30000 })
+  }, [eventData?.id])  // eslint-disable-line react-hooks/exhaustive-deps
 
   async function load() {
     if (!eventData?.id) { setLoading(false); return }
@@ -267,7 +268,7 @@ function TablesSection({ eventData, onEventChange, showTablets }) {
   }
 
   async function release(row) {
-    if (!window.confirm('Release table ' + row.table_number + '?\n\nNo orders or reports are affected. The number simply becomes free for another tablet to claim.')) return
+    if (!window.confirm('Release table ' + row.table_number + '?\n\nThe tablet on it goes back to table set-up within seconds, and the number is free for another tablet. No orders or reports are affected.')) return
     setBusy(row.id)
     await supabase.from('tables')
       .update({ claimed_by_device: null, claimed_at: null, last_seen_at: null })

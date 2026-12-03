@@ -119,10 +119,32 @@ function gzipped(file, st) {
 // (never the cloud). Row-level, so a statement that changes nothing (the Print
 // Hub asking for queued KOTs) sends nothing; pg_notify folds repeats within a
 // transaction into one.
-const REV_TABLES = ['orders', 'order_items', 'kots', 'sos_requests', 'sos_request_items']
+// Each table belongs to one part, and each part has its own counter, so a
+// screen reloads only what changed (v2.20):
+//   live   - Live Orders (orders, dishes, KOTs, help requests): the desk
+//   menu   - dishes and categories, Hide / Show: guest and captain menus
+//   event  - the event's settings (courses, language, branding)
+//   tables - which tablet holds which table (a Release at the desk); a
+//            tablet's 2-minute heartbeat is not a change and sends nothing
+//   staff  - captains, waiters, supervisors (removed, new PIN)
+const REV_PARTS = {
+  orders: 'live', order_items: 'live', kots: 'live', sos_requests: 'live', sos_request_items: 'live',
+  menu_items: 'menu', menu_categories: 'menu',
+  events: 'event',
+  tables: 'tables',
+  captains: 'staff', waiters: 'staff', supervisors: 'staff',
+}
+const REV_TABLES = Object.keys(REV_PARTS).filter((t) => t !== 'tables')
 const REV_TRIGGERS_SQL = `
 create or replace function public.ss_local_rev() returns trigger language plpgsql as $f$
 begin perform pg_notify('ss_rev', tg_table_name); return null; end $f$;
+create or replace function public.ss_local_rev_claim() returns trigger language plpgsql as $f$
+begin
+  if tg_op = 'UPDATE' then
+    if new.claimed_by_device is not distinct from old.claimed_by_device then return null; end if;
+  end if;
+  perform pg_notify('ss_rev', tg_table_name); return null;
+end $f$;
 do $d$ declare t text; begin
   foreach t in array array[${REV_TABLES.map((t) => `'${t}'`).join(', ')}] loop
     if to_regclass('public.' || t) is not null then
@@ -130,6 +152,11 @@ do $d$ declare t text; begin
       execute format('create trigger ss_local_rev after insert or update or delete on public.%I for each row execute function public.ss_local_rev()', t);
     end if;
   end loop;
+  if to_regclass('public.tables') is not null
+     and exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'tables' and column_name = 'claimed_by_device') then
+    drop trigger if exists ss_local_rev on public.tables;
+    create trigger ss_local_rev after insert or update or delete on public.tables for each row execute function public.ss_local_rev_claim();
+  end if;
 end $d$;`
 
 // An address the cloud may hand to tablets: a private network address (10.x,
@@ -283,8 +310,18 @@ export async function startCommand({ kotJump = null } = {}) {
   const revBase = Date.now().toString(36)
   let rev = 0
   let revFromDb = false
-  function bumpRev() { rev++ }
+  const parts = { live: 0, menu: 0, event: 0, tables: 0, staff: 0 }
+  // table: the table a notification names; none: everything may have changed
+  function bumpRev(table) {
+    if (!table) { rev++; for (const k of Object.keys(parts)) parts[k]++; return }
+    const part = REV_PARTS[table]
+    if (!part) return
+    parts[part]++
+    if (part === 'live') rev++
+  }
   const REV_PATHS = /^\/(orders|order_items|kots|sos_requests|sos_request_items|rpc\/(ss_|mk_|ms_))/
+  // Fallback (no database notifications): the table a REST write went to
+  const tableOfPath = (path) => (REV_PATHS.test(path) ? 'orders' : (/^\/([a-z_]+)/.exec(path) || [])[1])
   // The counter moves when the DATABASE says a row of orders / dishes / KOTs /
   // help requests changed (a trigger on this laptop's database only, listened
   // to here), so it moves exactly when something on Live Orders changed - not
@@ -298,7 +335,7 @@ export async function startCommand({ kotJump = null } = {}) {
     try {
       await client.connect()
       await client.query(REV_TRIGGERS_SQL)
-      client.on('notification', () => bumpRev())
+      client.on('notification', (m) => bumpRev(m && m.payload))
       await client.query('listen ss_rev')
       revFromDb = true
       bumpRev()
@@ -322,7 +359,10 @@ export async function startCommand({ kotJump = null } = {}) {
       for (const [k, v] of Object.entries(ur.headers)) if (!HOP.has(k) && !k.startsWith('access-control-')) h[k] = v
       // Fallback only (database notifications not available): a write to the
       // tables Live Orders shows moves the counter
-      if (write && !revFromDb && ur.statusCode < 400 && REV_PATHS.test(upstreamPath)) ur.on('end', bumpRev)
+      if (write && !revFromDb && ur.statusCode < 400) {
+        const t = tableOfPath(upstreamPath)
+        if (t && REV_PARTS[t]) ur.on('end', () => bumpRev(t))
+      }
       const len = Number(ur.headers['content-length'] || 0)
       if (gz && COMPRESSIBLE.test(String(ur.headers['content-type'] || '')) && (!ur.headers['content-length'] || len > 512) && !ur.headers['content-encoding']) {
         delete h['content-length']
@@ -357,7 +397,11 @@ export async function startCommand({ kotJump = null } = {}) {
         return proxy(req, res, rest.startsWith('/') ? rest : '/' + rest)
       }
       if (/^\/(realtime|auth|storage|functions|graphql)(\/|$)/.test(p)) return sendJson(res, 404, { message: 'Not available on the local server.' })
-      if (p === '/__ss/rev') return sendJson(res, 200, { rev: `${revBase}.${rev}` })
+      if (p === '/__ss/rev') {
+        const out = {}
+        for (const [k, v] of Object.entries(parts)) out[k] = `${revBase}.${v}`
+        return sendJson(res, 200, { rev: `${revBase}.${rev}`, parts: out })
+      }
       if (p === '/__ss/ping') return sendJson(res, 200, { ok: true, app: 'smartserve-local' })
       if (p === '/__ss/health') return sendJson(res, 200, health())
       // For the app's "use the laptop server" check: is this a Smart Serve local server, and with which events?
