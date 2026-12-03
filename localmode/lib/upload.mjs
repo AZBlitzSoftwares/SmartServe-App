@@ -94,10 +94,12 @@ async function changedRows(db, table, where, events, info, drop = info.get(table
   let json = base
   let extra = ''
   if (table === 'kots' && hasPrintStatus) {
-    // A KOT still waiting for the printer is sent once it is final. A failed
-    // one goes up as "skipped" so no Print Hub on the cloud ever prints it.
-    extra = " and t.print_status not in ('queued', 'printing')"
-    json = `case when t.print_status = 'failed'
+    // Every KOT goes up, also one still waiting for (or stuck at) the laptop's
+    // printer: those and failed ones go up as "skipped", so no Print Hub on the
+    // cloud ever prints them. Holding them back (as before v2.21.1) left KOTs
+    // and their orders' totals out of the cloud for good when a print never
+    // finished. Once the laptop prints one, its new status is sent as usual.
+    json = `case when t.print_status in ('failed', 'queued', 'printing')
                  then (${base}) || jsonb_build_object('print_status', 'skipped', 'last_error', $3::text)
                  else ${base} end`
   }
@@ -572,8 +574,7 @@ export async function verifyCloud(db, api, events, info = null) {
                                   from public.order_items i join public.orders o on o.id = i.order_id where o.event_id::text = $1`, [ev])).rows
       .filter((x) => !kept.has(x.o))
     const hasKots = info.has('kots')
-    const waiting = hasKots && info.get('kots').hasPrintStatus ? "and coalesce(print_status, '') not in ('queued', 'printing')" : ''
-    const lk = hasKots ? (await db.query(`select id::text as id, status, order_id::text as o from public.kots where event_id::text = $1 ${waiting}`, [ev])).rows
+    const lk = hasKots ? (await db.query('select id::text as id, status, order_id::text as o from public.kots where event_id::text = $1', [ev])).rows
       .filter((x) => !kept.has(x.o)) : []
 
     let ci
@@ -643,7 +644,7 @@ export function describeUpload(r) {
   if (r.renamed?.length) parts.push(`${r.renamed.length} captain name(s) already used in the cloud, saved with (2)`)
   if (r.failedCount) parts.push(`${r.failedCount} rows FAILED`)
   if (r.verify) parts.push(r.verify.every((v) => v.exact) ? 'checked: the cloud matches this laptop exactly' : 'checked: the cloud does NOT match yet')
-  if (r.waitingToPrint) parts.push(`${r.waitingToPrint} KOTs wait for the printer first`)
+  if (r.waitingToPrint) parts.push(`${r.waitingToPrint} KOT(s) not printed on the laptop yet (sent, never printed by the cloud)`)
   return parts.join(', ')
 }
 

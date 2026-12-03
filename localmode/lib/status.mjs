@@ -152,7 +152,7 @@ export async function uploadCommand({ background = false, all = false, verify = 
   }
   for (const x of r.renamed || []) console.log(`Captain "${x.from}" was already used in the cloud by someone else: saved there as "${x.to}".`)
   if (r.matched) console.log(`${r.matched} table(s), runner(s) or dish(es) were already in the cloud under another id: matched to the cloud's.`)
-  if (r.waitingToPrint) console.log(`\n${r.waitingToPrint} KOT(s) are still waiting for the printer here; they are sent once printed (or failed).`)
+  if (r.waitingToPrint) console.log(`\n${r.waitingToPrint} KOT(s) had not printed on this laptop: they are in the cloud too, marked so the cloud never prints them.`)
   if (r.verify) for (const l of verifyLines(r.verify, snap.events)) console.log(l)
   else if (r.verifyError) console.log(`\nThe check against the cloud could not run (${r.verifyError}). Run "5 Upload to Cloud" again.`)
   const exact = r.verify ? r.verify.every((v) => v.exact) : !r.pending

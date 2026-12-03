@@ -228,7 +228,7 @@ Sync is **one way**: laptop -> cloud. Two-way sync is a later phase.
 - **Not uploaded**: changes to the event settings and kitchens made on the laptop (Event Manager /
   Control). Make set-up changes on the cloud, then Refresh. Uploading pictures or videos does not
   work on the laptop (the dishes keep the cloud's photos).
-- A KOT still waiting for its printer is uploaded once printed. A KOT that failed to print is uploaded
+- Every KOT is uploaded. One still waiting for (or stuck at) the laptop's printer, or one that failed to print, is uploaded
   as "skipped", so a Print Hub on the cloud never prints it again.
 - Live updates (realtime) are off on the laptop; every screen refreshes itself every few seconds instead.
 
