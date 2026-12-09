@@ -26,6 +26,7 @@ import ExitGate from '../components/guest/ExitGate'
 import NoEventScreen from '../components/guest/NoEventScreen'
 import { lazyPage } from '../lib/lazyPage'
 import { MenuLangProvider } from '../components/MenuLang'
+import DishNoteSheet from '../components/guest/DishNoteSheet'
 import { setUnsavedCheck, setSignOutReason, hideUpdatePill } from '../lib/appUpdate'
 import {
   entryFor, loadTodaysEvents, sessionStillCurrent, isCaptainEvent,
@@ -88,6 +89,8 @@ export default function GuestApp() {
   const [lastOrderId, setLastOrderId] = useState(null)
   const [cartOpen, setCartOpen] = useState(false)
   const [menuSheetOpen, setMenuSheetOpen] = useState(false)
+  // v2.22: the dish whose note sheet is open (cart line id), or null
+  const [noteFor, setNoteFor] = useState(null)
   const [showExitGate, setShowExitGate] = useState(false)
   const [exitReady, setExitReady] = useState(false)
   // What decideEntry() last found for today: feeds the chooser and the
@@ -612,6 +615,13 @@ export default function GuestApp() {
   function setCartNote(itemId, note) {
     setCart(prev => prev.map(c => c.id === itemId ? { ...c, note } : c))
   }
+  // v2.22: dish notes on guest tablets and ordinary captain events (a multi-kitchen
+  // captain keeps its own chips in the cart; Maestro has its own captain screen)
+  const dishNotes = !(captain && eventData?.multi_kitchen)
+  const noteItem = noteFor != null && appState === 'menu' ? cart.find(c => c.id === noteFor) || null : null
+  // the dish left the cart, or the menu closed: the sheet goes with it (set during render,
+  // so a dish added again later never reopens an old sheet)
+  if (noteFor != null && !noteItem) setNoteFor(null)
 
   /* Picking a table is now the captain's first act, not their last.
 
@@ -1056,7 +1066,7 @@ export default function GuestApp() {
 
   useEffect(() => {
     const overlayOpen = showSOS || showHistory || showFeedback || showExitGate ||
-                        cartOpen || menuSheetOpen || showContact
+                        cartOpen || menuSheetOpen || showContact || noteFor != null
     const shouldRun = appState === 'menu' && !overlayOpen
 
     function clear() {
@@ -1080,7 +1090,7 @@ export default function GuestApp() {
       clear()
       events.forEach(e => window.removeEventListener(e, arm))
     }
-  }, [appState, showSOS, showHistory, showFeedback, showExitGate, cartOpen, menuSheetOpen, showContact])
+  }, [appState, showSOS, showHistory, showFeedback, showExitGate, cartOpen, menuSheetOpen, showContact, noteFor])
 
   function addToCart(item) {
     setCart(prev => {
@@ -1224,6 +1234,7 @@ export default function GuestApp() {
           onChat={() => setChatOpen(true)} chatUnread={chatUnread}
           captainTable={captainTable} onCaptainBack={captainBackToGrid}
           cart={cart} addToCart={addToCart} removeFromCart={removeFromCart}
+          onNote={dishNotes ? setNoteFor : undefined}
           onMenuItems={pruneCart}
           cartCount={cartCount} isOnline={isOnline}
           onShowSOS={() => setShowSOS(true)}
@@ -1260,7 +1271,13 @@ export default function GuestApp() {
           onOpenMenu={() => setMenuSheetOpen(true)}
           showTrack={hasActiveOrders || !!captain}
           onOpenChairs={captain && eventData?.multi_kitchen ? () => setChairPickerOpen(true) : undefined}
-          onNote={captain && eventData?.multi_kitchen ? setCartNote : undefined} />
+          onNote={captain && eventData?.multi_kitchen ? setCartNote : undefined}
+          onEditNote={dishNotes ? setNoteFor : undefined} />
+      )}
+      {noteItem && dishNotes && (
+        <DishNoteSheet key={noteItem.id} item={noteItem}
+          onSave={n => setCartNote(noteItem.id, n)}
+          onClose={() => setNoteFor(null)} />
       )}
       {/* ss-multi-kitchen: Place Order -> chairs -> one call sends the order
           and a KOT to every kitchen it touches. */}

@@ -72,10 +72,15 @@ test('order KOT: header, table, chairs, KOT no + time, captain, items, note, tot
   assert.ok(item);
   assert.equal(item.bold, true);
   assert.equal(item.h, 2, 'items are double height');
-  const note = find(lines, (l) => l.text.includes('>> JAIN <<'));
+  // v2.22: the dish note in big bold letters on a black band as wide as the slip (as on Maestro)
+  const note = find(lines, (l) => l.text.includes('NOTE: JAIN'));
   assert.ok(note, 'note on its own line');
-  assert.equal(note.text, '   >> JAIN <<');
-  assert.equal(note.reverse, true);
+  assert.equal(note.text, ' NOTE: JAIN' + ' '.repeat(WIDTH / 2 - 2 - 'NOTE: JAIN'.length) + ' ');
+  assert.ok(note.reverse && note.bold && note.w === 2 && note.h === 2, 'note: bold, double size, white on black');
+  assert.equal(note.text.length, WIDTH / 2, 'the band runs the full width of the slip');
+  const noteAt = lines.indexOf(note);
+  assert.ok(noteAt > lines.indexOf(item) && noteAt < lines.findIndex((l) => l.text.trim() === '1 x Tiramisu'), 'note right under its dish');
+  assert.equal(lines.filter((l) => l.text.includes('NOTE:')).length, 1, 'a dish without a note gets no NOTE line');
   assert.ok(texts.includes('1 x Tiramisu'));
   assert.ok(texts.includes('Total items: 3'), 'total is the sum of quantities');
   assert.ok(texts.some((t) => t.includes('Sharma Wedding')), 'event name in the footer');
@@ -98,7 +103,7 @@ test('every byte of text is printable ASCII', () => {
   assert.ok(texts.includes('CAFE - ARABIC "GRILL"'));
   assert.ok(texts.includes('Captain: Jose'));
   assert.ok(texts.includes('1 x Shish Taouk x 2 - spicy ?'));
-  assert.ok(texts.some((t) => t.includes('>> NO "ONION"@ <<')), 'control bytes in a note are dropped, not sent');
+  assert.ok(texts.some((t) => t.includes('NOTE: NO "ONION"@')), 'control bytes in a note are dropped, not sent');
   assert.equal(d.unknown, 0);
 });
 
@@ -161,6 +166,9 @@ test('cancel slip for some dishes (is_partial): ITEMS CANCELLED, only those dish
   assert.ok(texts.includes('Cancelled items: 1'));
   assert.ok(texts.includes('The rest of this KOT is still to serve.'));
   assert.ok(!texts.some((t) => t.includes('*** CANCELLED ***')));
+  // the cancelled dish keeps its note (bold, tall, on black), so the counter knows which plate
+  const cn = decodeEscPos(buildKot(job)).lines.find((l) => l.text.includes('NOTE: LESS BUTTER'));
+  assert.ok(cn && cn.reverse && cn.bold && cn.h === 2 && cn.w === 1, 'cancel slip note bold and tall on black');
   // a whole-KOT cancel slip is unchanged
   assert.ok(textLines(buildKot({ ...orderJob, kind: 'cancel' })).some((t) => t.includes('*** CANCELLED ***')));
 });
@@ -352,4 +360,19 @@ test('order and cancel KOTs start with the KOT number, big, white on black (same
   // a long number still fits
   const long = decodeEscPos(buildKot({ ...orderJob, kot_no: 'COUNTER1-0123' })).lines;
   for (const l of long) assert.ok(l.text.length * l.w <= WIDTH, 'fits the paper: ' + l.text);
+});
+
+test('guest / captain KOT: a long dish note wraps inside the slip, every line on black', () => {
+  const long = 'No onion no garlic, less oil, less salt, sauce on the side, extra hot please';
+  const d = decodeEscPos(buildKot({ ...orderJob, items: [{ name: 'Paneer Tikka', qty: 2, note: long }] }));
+  const at = d.lines.findIndex((l) => l.text.startsWith(' NOTE: NO ONION'));
+  assert.ok(at > 0, 'note starts with NOTE:');
+  const band = [];
+  for (let i = at; i < d.lines.length && d.lines[i].reverse; i++) band.push(d.lines[i]);
+  assert.ok(band.length >= 3, 'wrapped over several lines');
+  for (const l of band) {
+    assert.equal(l.text.length, WIDTH / 2, 'each line fills the slip width');
+    assert.ok(l.bold && l.w === 2 && l.h === 2);
+  }
+  assert.equal(band.map((l) => l.text.trim()).join(' '), 'NOTE: ' + long.toUpperCase());
 });

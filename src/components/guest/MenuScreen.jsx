@@ -6,6 +6,7 @@ import janusLogo from '../../assets/janus_logo.jpg'
 import { Loc, Bi } from '../MenuLang'
 import { useLocal } from '../menuLangCtx'
 import { fontFor } from '../../lib/menuLang'
+import { NoteLine } from './DishNoteSheet'
 
 // Categories may be stored session-prefixed ("Lunch - Starters") so the
 // supervisor can show or hide a whole meal. Guests only ever see the
@@ -264,7 +265,7 @@ function MenuModal({ categories, items, onSelect, courseTiles, courseNow, onSele
   )
 }
 
-export default function MenuScreen({ tableNumber, eventData, cart, addToCart, removeFromCart, onMenuItems, cartCount, isOnline, onShowSOS, onShowHistory, onShowStatus, hasActiveOrders, showFeedbackBubble, onFeedbackBubbleClick, onShowFeedback, onShowContact, menuSheetOpen, setMenuSheetOpen, onBack, captain, onSwitchCaptain, captainTable, onCaptainBack, onChat, chatUnread = 0 }) {
+export default function MenuScreen({ tableNumber, eventData, cart, addToCart, removeFromCart, onMenuItems, cartCount, isOnline, onShowSOS, onShowHistory, onShowStatus, hasActiveOrders, showFeedbackBubble, onFeedbackBubbleClick, onShowFeedback, onShowContact, menuSheetOpen, setMenuSheetOpen, onBack, captain, onSwitchCaptain, captainTable, onCaptainBack, onChat, chatUnread = 0, onNote }) {
   // ss-menu-cache. Start from the last menu this device saw for the event
   // (src/lib/cache.js), so the dishes show at once. The fresh fetch below
   // always runs on open and replaces it.
@@ -451,11 +452,14 @@ export default function MenuScreen({ tableNumber, eventData, cart, addToCart, re
   const flatFiltered = search.length > 0 ? filtered : null
 
   const getQty = id => cart.find(c=>c.id===id)?.quantity||0
+  // v2.22: the dish's note (Jain, Less spicy...) - on the tile once the dish is added
+  const getNote = id => cart.find(c=>c.id===id)?.note||''
 
   // A dish tile: two to a row with the photo on top (the Maestro captain tablet shows three
   // without photos; here the photo sells the dish). Same colours as before.
   function ItemCard({ item }) {
     const qty = getQty(item.id)
+    const note = qty > 0 && onNote ? getNote(item.id) : ''
     const isVeg = item.is_veg !== false
     // A captain's tablet: the Maestro captain tile - no photo, three to a row (two on a
     // phone, more on a wide screen): live tag on top, the name on up to three lines, one
@@ -482,7 +486,21 @@ export default function MenuScreen({ tableNumber, eventData, cart, addToCart, re
           </div>
         </div>
         {item.description && <div style={{ fontSize:11, color:'#888', lineHeight:1.3, whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis', paddingLeft:18 }}>{item.description}</div>}
-        <div style={{ display:'flex', alignItems:'flex-end', justifyContent:'flex-end', marginTop:'auto', paddingTop:4 }}>
+        {note && (
+          <button type="button" data-testid="tile-note" onClick={() => onNote(item.id)}
+            style={{ marginTop:3, border:'none', borderRadius:6, background:'#1A0A0A', color:'#fff', padding:'4px 7px', textAlign:'left',
+              fontSize:11.5, fontWeight:900, lineHeight:1.3, cursor:'pointer', display:'-webkit-box', WebkitLineClamp:2,
+              WebkitBoxOrient:'vertical', overflow:'hidden', overflowWrap:'anywhere' }}>✎ {note}</button>
+        )}
+        <div style={{ display:'flex', alignItems:'flex-end', justifyContent:'flex-end', gap:6, marginTop:'auto', paddingTop:4 }}>
+          {qty > 0 && onNote && (
+            <button type="button" data-testid="tile-add-note" onClick={() => onNote(item.id)} aria-label={(note ? 'Change the note for ' : 'Add a note for ') + item.name}
+              style={{ marginRight:'auto', height:40, minWidth:40, padding:'0 9px', borderRadius:9, cursor:'pointer', fontSize:12.5, fontWeight:800,
+                border: note ? 'none' : '1.5px dashed #E8890C', background: note ? '#1A0A0A' : '#FFFBF3', color: note ? '#fff' : '#B25F00',
+                whiteSpace:'nowrap', display:'flex', alignItems:'center', justifyContent:'center', gap:3 }}>
+              {note ? '✎' : <><span style={{ fontSize:15, lineHeight:1 }}>+</span>Note</>}
+            </button>
+          )}
           {qty===0
             ? <button onClick={()=>addToCart(item)} aria-label={'Add '+item.name} style={{ width:44, height:40, borderRadius:9, border:0, background:'#E8890C', color:'#fff', fontSize:22, fontWeight:800, lineHeight:1, cursor:'pointer', display:'flex', alignItems:'center', justifyContent:'center' }}>+</button>
             : <div style={{ display:'flex', alignItems:'center', background:'#E8890C', borderRadius:9, overflow:'hidden', height:40 }}>
@@ -531,6 +549,7 @@ export default function MenuScreen({ tableNumber, eventData, cart, addToCart, re
                 <button onClick={()=>addToCart(item)} style={{ background:'none', border:'none', color:'#fff', fontSize:22, fontWeight:800, cursor:'pointer', padding:'5px 18px', lineHeight:1 }}>+</button>
               </div>
           }
+          {qty > 0 && onNote && <NoteLine note={note} onOpen={() => onNote(item.id)} size="tile" />}
           </div>
         </div>
       </div>

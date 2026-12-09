@@ -10,6 +10,9 @@
    opts.quiet: no alert when the browser blocks the print window (the automatic
    assignment runs without anyone at the screen; it shows the problem itself).
    Returns false when the window was blocked, true otherwise. */
+// Text typed on a tablet (a dish note) goes into the slip's HTML: shown as text, never as markup
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+
 export function printKotWindow(order, isHelp, eventName, opts = {}) {
   eventName = eventName || 'Event'
   // only what is still coming: a dish cancelled in full keeps its line with quantity 0
@@ -181,6 +184,7 @@ body {
   font-weight: 900;
   padding: 1.4mm 0;
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   border-bottom: 1.2px dashed #000000;
   color: #000000;
@@ -189,6 +193,20 @@ body {
 .item-name {
   flex: 1;
   padding-right: 2mm;
+}
+/* v2.22: a dish's note (Jain, less spicy...) - big, bold, white on black across the slip,
+   so nobody at the counter can miss it */
+.item-note {
+  flex-basis: 100%;
+  margin: 1mm 0 0.5mm;
+  background: #000000;
+  color: #ffffff;
+  font-size: 15pt;
+  font-weight: 900;
+  line-height: 1.2;
+  padding: 1mm 1.5mm;
+  word-break: break-word;
+  text-transform: uppercase;
 }
 .item-qty {
   font-weight: 900;
@@ -273,8 +291,9 @@ ${captainName ? `<div class="row"><span>Captain:</span><span>${captainName}</spa
 <hr class="divider"/>
 ${(order.order_items||[]).map(i => `
 <div class="item-row">
-<span class="item-name">${i.menu_items?.name||'Item'}${i.menu_items?.is_live_counter ? '<span class=\"item-tag\">LIVE</span>' : ''}${i.note ? '<span class="item-tag">' + i.note + '</span>' : ''}</span>
+<span class="item-name">${esc(i.menu_items?.name||'Item')}${i.menu_items?.is_live_counter ? '<span class=\"item-tag\">LIVE</span>' : ''}</span>
 <span class="item-qty">x${i.quantity}</span>
+${String(i.note || '').trim() ? '<div class="item-note">NOTE: ' + esc(String(i.note).trim()) + '</div>' : ''}
 </div>`).join('')}
 <hr class="divider"/>
 <div class="total-row">

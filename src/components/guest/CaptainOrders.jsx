@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { supabase } from '../../lib/supabase'
 import { chairsLabel, kotState, serverNow, CANCEL_WINDOW_MS, NoteBadge } from './mkShared'
 import ItemCancelSheet from './ItemCancelSheet'
+import { NoteTag } from './DishNoteSheet'
 import { splitLines, liveCount, byDish } from '../../lib/itemCancel'
 
 /* Track and cancel, captain side.
@@ -546,7 +547,7 @@ export default function CaptainOrders({ eventData, captain, onClose }) {
                       {items.map((oi, j) => (
                         <div key={j} style={{ display:'flex', justifyContent:'space-between',
                           fontSize:13, padding:'4px 0', borderBottom:'1px solid #F0F0F0' }}>
-                          <span style={{ fontWeight:600 }}>{oi.menu_items?.name || 'Item'}</span>
+                          <span style={{ fontWeight:600 }}>{oi.menu_items?.name || 'Item'}{!multi && oi.note ? <><br /><NoteTag note={oi.note} /></> : null}</span>
                           {multi && oi.note && (
                             <span style={{ flex:1, display:'flex', justifyContent:'flex-end', margin:'0 10px' }}>
                               <NoteBadge note={oi.note} />

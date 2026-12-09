@@ -80,7 +80,7 @@ async function sendOrderOld(o) {
   const have = must(await supabase.from('order_items').select('id').eq('order_id', o.id).limit(1).abortSignal(sig()))
   if (!have?.length) {
     const { error } = await supabase.from('order_items')
-      .insert(itemsOf(o.items).map(i => ({ order_id: o.id, menu_item_id: i.menu_item_id, quantity: i.quantity }))).abortSignal(sig())
+      .insert(itemsOf(o.items).map(i => ({ order_id: o.id, menu_item_id: i.menu_item_id, quantity: i.quantity, ...(i.note ? { note: i.note } : {}) }))).abortSignal(sig())
     if (error) throw Object.assign(new Error(error.message || 'items'), { network: isNetwork(error) })
   }
   return { ok: true, order_id: o.id, repeat }

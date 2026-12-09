@@ -12,7 +12,7 @@
 
 export const WIDTH = 48; // characters per line, Font A on 80 mm paper
 // Shown when the Print Hub starts, so anyone can see which KOT layout this copy prints
-export const KOT_LAYOUT = 'Pick up, VOID, covers 1A/2A, notes in big letters on black, VIP name at the top, ITEMS CANCELLED slips';
+export const KOT_LAYOUT = 'Pick up, VOID, covers 1A/2A, notes in big letters on black, VIP name at the top, ITEMS CANCELLED slips, dish NOTE big on guest/captain KOTs';
 
 // Node has Buffer; a browser (printing straight from the Control Desk, src/lib/printStation.js)
 // gets the few Buffer calls used here on plain byte arrays.
@@ -278,18 +278,22 @@ function tableBlock(r, job, when) {
   r.dashes();
 }
 
-// "2 x Penne Arrabbiata" (tall, bold) and its note ">> JAIN <<" (reversed).
+// "2 x Penne Arrabbiata" (tall, bold), then its note in big bold letters on a black band as
+// wide as the slip ("NOTE: JAIN, LESS SPICY") - the same as a Maestro KOT, so the counter
+// cannot miss it. A CANCELLED slip prints the note bold and tall (not double width).
 function itemLines(r, items, { big }) {
   for (const it of items) {
     const prefix = `${it.qty} x `;
     r.bold(true).size(1, big ? 2 : 1);
     for (const l of wrap(prefix + it.name, WIDTH, prefix.length)) r.line(l);
     if (it.note) {
-      const noteLines = wrap(it.note.toUpperCase(), WIDTH - 10);
-      noteLines.forEach((l, i) => {
-        const text = `${i === 0 ? '>> ' : '   '}${l}${i === noteLines.length - 1 ? ' <<' : ''}`;
-        r.text('   ').reverse(true).text(text).reverse(false).line();
-      });
+      if (big) {
+        r.size(2);
+        bandBig(r, wrap(`NOTE: ${it.note.toUpperCase()}`, WIDTH / 2 - 2));
+      } else {
+        r.size(1, 2);
+        band(r, wrap(`NOTE: ${it.note.toUpperCase()}`, WIDTH - 4));
+      }
     }
     r.size(1).bold(false);
   }

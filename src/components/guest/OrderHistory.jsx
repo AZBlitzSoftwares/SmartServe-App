@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { supabase } from '../../lib/supabase'
 import { Loc, Bi } from '../MenuLang'
 import { useLocal } from '../menuLangCtx'
+import { NoteTag } from './DishNoteSheet'
 import { splitLines, byDish } from '../../lib/itemCancel'
 
 function mapStatus(raw) {
@@ -152,7 +153,7 @@ export default function OrderHistory({ tableData, eventData, onClose, addToCart,
                 return <>
                   {live.sort(byDish).map((oi, i) => (
                     <div key={i} style={{ display:'flex', justifyContent:'space-between', fontSize:13, padding:'4px 0', borderBottom:'1px solid #EDEDED' }}>
-                      <span style={{ fontWeight:600 }}>{oi.menu_items?.name}<Loc text={L.byName(oi.menu_items?.name)} block style={{ fontSize:13, color:'#7A4A00', fontWeight:700 }} /></span>
+                      <span style={{ fontWeight:600 }}>{oi.menu_items?.name}<Loc text={L.byName(oi.menu_items?.name)} block style={{ fontSize:13, color:'#7A4A00', fontWeight:700 }} />{oi.note ? <><br /><NoteTag note={oi.note} /></> : null}</span>
                       <span style={{ color:'#888' }}>x{oi.quantity}</span>
                     </div>
                   ))}

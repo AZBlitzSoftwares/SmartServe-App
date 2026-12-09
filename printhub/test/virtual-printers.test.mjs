@@ -108,14 +108,12 @@ test('the Virtual Printers page is served and the state lists every slip, newest
   const table = lines.find((l) => l.runs.map((r) => r.text).join('') === 'TABLE 8');
   assert.equal(table.runs[0].w, 4);
   assert.equal(table.runs[0].bold, true);
-  const note = lines.find((l) => l.runs.some((r) => r.text === '>> JAIN <<'));
-  assert.deepEqual(
-    note.runs.map((r) => [r.text, r.reverse]),
-    [
-      ['   ', false],
-      ['>> JAIN <<', true],
-    ],
-  );
+  // v2.22: the dish note is one white-on-black band, double size, as wide as the slip
+  const note = lines.find((l) => l.runs.some((r) => r.text.trim() === 'NOTE: JAIN'));
+  assert.equal(note.runs.length, 1);
+  assert.equal(note.runs[0].reverse, true);
+  assert.equal(note.runs[0].w, 2);
+  assert.equal(note.runs[0].bold, true);
 
   // Clear empties every printer
   assert.equal((await api('POST', '/api/clear')).status, 200);

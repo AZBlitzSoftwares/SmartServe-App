@@ -111,7 +111,7 @@ test('prints each KOT once on its own kitchen printer and reports ok', async (t)
   assert.equal(p2.jobs.length, 2, 'Arabic printer got AR-001 and the test print');
   // the right KOT on the right printer, in order
   assert.ok(hasLine(t1[0], 'ITALIAN') && hasLine(t1[0], /^KOT IT-001 /) && hasLine(t1[0], 'TABLE 8'));
-  assert.ok(hasLine(t1[0], 'CHAIRS 2, 3') && hasLine(t1[0], '2 x Penne Arrabbiata') && hasLine(t1[0], '>> JAIN <<'));
+  assert.ok(hasLine(t1[0], 'CHAIRS 2, 3') && hasLine(t1[0], '2 x Penne Arrabbiata') && hasLine(t1[0], 'NOTE: JAIN'));
   assert.ok(hasLine(t1[0], 'Total items: 3') && hasLine(t1[0], /Sharma Wedding/));
   assert.ok(hasLine(t1[1], /^KOT IT-002 /));
   assert.ok(hasLine(t1[2], '*** CANCELLED ***'));

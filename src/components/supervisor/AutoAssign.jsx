@@ -94,7 +94,7 @@ export function AutoAssignRunner() {
         const { data, error } = await supabase.rpc('ss_auto_assign_order', { p_order_id: o.id })
         if (error || !data) continue
         const { data: fresh } = await supabase.from('orders')
-          .select('*, tables(table_number), waiters(name), captains(name), order_items(quantity, menu_items(name, is_veg))')
+          .select('*, tables(table_number), waiters(name), captains(name), order_items(*, menu_items(name, is_veg, is_live_counter))')
           .eq('id', o.id).maybeSingle()
         if (fresh) queuePrint(() => printKotWindow(fresh, false, ev.name, { quiet: true }))
       }

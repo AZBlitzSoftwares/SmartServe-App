@@ -10,8 +10,9 @@ function quickSignal(ms) {
   const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal
 }
 import { NoteChips } from './mkShared'
+import { NoteLine } from './DishNoteSheet'
 
-export default function CartDrawer({ cart, tableData, eventData, isOnline, onOrderPlaced, onRemove, onAdd, cartOpen, onCartOpenChange, captain, captainTable, onShowStatus, onOpenMenu, showTrack, onOpenChairs, onNote }) {
+export default function CartDrawer({ cart, tableData, eventData, isOnline, onOrderPlaced, onRemove, onAdd, cartOpen, onCartOpenChange, captain, captainTable, onShowStatus, onOpenMenu, showTrack, onOpenChairs, onNote, onEditNote }) {
   // v2.18: the event's menu language with the English (dish names; guest buttons)
   const L = useLocal()
   const [open, setOpen] = useState(cartOpen || false)
@@ -371,14 +372,19 @@ export default function CartDrawer({ cart, tableData, eventData, isOnline, onOrd
               </div>
             ))}
 
+            {/* v2.22: every dish can carry a note for the kitchen (+ Add note), printed
+                big and bold on its KOT */}
             {!multi && cart.map(item => (
-              <div key={item.id} style={{ display:'flex', alignItems:'center', justifyContent:'space-between', padding:'12px 0', borderBottom:'1px solid #F0F0F0' }}>
-                <div style={{ fontWeight:700, fontSize:15, flex:1 }}>{item.name}<Loc text={L.dish(item)} block style={{ fontSize:14, color:'#7A4A00', lineHeight:1.4 }} /></div>
-                <div style={{ display:'flex', alignItems:'center', gap:12 }}>
-                  <button onClick={() => onRemove(item.id)} style={{ width:28, height:28, borderRadius:'50%', background:'#F5F5F5', border:'1.5px solid #E5E7EB', fontSize:16, display:'flex', alignItems:'center', justifyContent:'center', fontWeight:800, cursor:'pointer' }}>−</button>
-                  <span style={{ fontWeight:800, fontSize:16, minWidth:20, textAlign:'center' }}>{item.quantity}</span>
-                  <button onClick={() => onAdd(item)} style={{ width:28, height:28, borderRadius:'50%', background:'#1A0A0A', border:'none', color:'#fff', fontSize:16, display:'flex', alignItems:'center', justifyContent:'center', fontWeight:800, cursor:'pointer' }}>+</button>
+              <div key={item.id} data-cart-line={item.name} style={{ padding:'12px 0', borderBottom:'1px solid #F0F0F0' }}>
+                <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between' }}>
+                  <div style={{ fontWeight:700, fontSize:15, flex:1 }}>{item.name}<Loc text={L.dish(item)} block style={{ fontSize:14, color:'#7A4A00', lineHeight:1.4 }} /></div>
+                  <div style={{ display:'flex', alignItems:'center', gap:12 }}>
+                    <button onClick={() => onRemove(item.id)} style={{ width:28, height:28, borderRadius:'50%', background:'#F5F5F5', border:'1.5px solid #E5E7EB', fontSize:16, display:'flex', alignItems:'center', justifyContent:'center', fontWeight:800, cursor:'pointer' }}>−</button>
+                    <span style={{ fontWeight:800, fontSize:16, minWidth:20, textAlign:'center' }}>{item.quantity}</span>
+                    <button onClick={() => onAdd(item)} style={{ width:28, height:28, borderRadius:'50%', background:'#1A0A0A', border:'none', color:'#fff', fontSize:16, display:'flex', alignItems:'center', justifyContent:'center', fontWeight:800, cursor:'pointer' }}>+</button>
+                  </div>
                 </div>
+                {onEditNote && <NoteLine note={item.note} onOpen={() => onEditNote(item.id)} />}
               </div>
             ))}
 

@@ -163,7 +163,7 @@ const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, wi
           {isKot && <span className={'prn' + (rec.print_status === 'failed' ? ' bad' : '')}>{prnText}</span>}
         </div>
         <ul className="kt-items">
-          {shown.map((li, k) => <li key={k}><b>{li.quantity || 1}×</b><span>{nameOf(li)}</span></li>)}
+          {shown.map((li, k) => <li key={k}><b>{li.quantity || 1}×</b><span>{nameOf(li)}{li.note ? <em className="kt-note">✎ {li.note}</em> : null}</span></li>)}
           {lines_.length > shown.length && <li className="more">+ {lines_.length - shown.length} more</li>}
           {cutL.length > 0 && (
             <li className="cut" title={cutL.map(c => c.quantity + '× ' + nameOf(c) + (c.by ? ' (' + c.by + ')' : '')).join(', ')}>
@@ -184,7 +184,7 @@ const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, wi
           {captainName && <div style={{ color:'#2563EB', fontWeight:700, marginBottom:6 }}>Order taken by captain {captainName}</div>}
           {waiterName && <div style={{ color:'#475569', fontWeight:700, marginBottom:6 }}>Waiter {waiterName}</div>}
           {lines_.map((li, k) => (
-            <div className="ln" key={k}><span style={{ fontWeight:600 }}>{nameOf(li)}{li.note ? <em style={{ marginLeft:6, fontStyle:'normal', background:'#0F172A', color:'#fff', borderRadius:4, padding:'0 5px', fontSize:11 }}>{li.note}</em> : null}</span><span style={{ color:'#64748B' }}>x{li.quantity || 1}</span></div>
+            <div className="ln" key={k}><span style={{ fontWeight:600 }}>{nameOf(li)}{li.note ? <em style={{ marginLeft:6, fontStyle:'normal', background:'#0F172A', color:'#fff', borderRadius:4, padding:'0 6px', fontSize:12.5, fontWeight:900 }}>✎ {li.note}</em> : null}</span><span style={{ color:'#64748B' }}>x{li.quantity || 1}</span></div>
           ))}
           {cutL.map((li, k) => (
             <div className="ln cut" key={'c' + k}><span style={{ fontWeight:600, textDecoration:'line-through', color:'#94A3B8' }}>{nameOf(li)}</span><span style={{ color:'#DC2626', fontWeight:800 }}>x{li.quantity} cancelled{li.by ? ' · ' + li.by : ''}</span></div>
@@ -202,7 +202,7 @@ const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, wi
   )
 })
 
-const BUILD_VERSION = 'v2.21.1 \u00B7 2026-12-03'
+const BUILD_VERSION = 'v2.22 \u00B7 2026-12-09'
 // this device's Live Orders tab (new / assigned)
 const LIVE_TAB_KEY = 'ss_live_tab'
 
@@ -999,6 +999,8 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
             .kt-items li b { min-width:24px; color:#0F172A; }
             .kt-items li span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
             .kt-items .more { color:#64748B; font-size:12px; }
+            .kt-items li span .kt-note { display:block; width:fit-content; max-width:100%; box-sizing:border-box; white-space:normal; overflow-wrap:anywhere;
+              margin:2px 0 1px; padding:1px 7px; border-radius:4px; background:#0F172A; color:#fff; font-style:normal; font-weight:900; font-size:12.5px; line-height:1.35; }
             .kt-items .cut { color:#DC2626; font-weight:800; font-size:12px; }
             .kt-items .cut b { color:#DC2626; }
             .kt-act { display:flex; gap:6px; padding:6px 11px 10px; margin-top:auto; }

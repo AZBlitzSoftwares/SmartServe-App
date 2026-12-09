@@ -3,6 +3,7 @@ import { supabase } from '../../lib/supabase'
 import { Loc, Bi } from '../MenuLang'
 import { useLocal } from '../menuLangCtx'
 import ItemCancelSheet from './ItemCancelSheet'
+import { NoteTag } from './DishNoteSheet'
 import { splitLines, liveCount, byDish } from '../../lib/itemCancel'
 
 function mapStatus(raw) {
@@ -150,7 +151,7 @@ function OrderCard({ order, onCancel, now }) {
           {items.map((oi, i) => (
             <div key={i} style={{ display:'flex', justifyContent:'space-between',
               padding:'5px 0', fontSize:13 }}>
-              <span style={{ fontWeight:600 }}>{oi?.menu_items?.name || 'Item'}<Loc text={L.byName(oi?.menu_items?.name)} block style={{ fontSize:13, color:'#7A4A00', fontWeight:700 }} /></span>
+              <span style={{ fontWeight:600 }}>{oi?.menu_items?.name || 'Item'}<Loc text={L.byName(oi?.menu_items?.name)} block style={{ fontSize:13, color:'#7A4A00', fontWeight:700 }} />{oi?.note ? <><br /><NoteTag note={oi.note} /></> : null}</span>
               <span style={{ fontWeight:800, color:'#888' }}>x{oi.quantity}</span>
             </div>
           ))}
