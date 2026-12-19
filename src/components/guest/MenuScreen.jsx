@@ -533,9 +533,11 @@ export default function MenuScreen({ tableNumber, eventData, cart, addToCart, re
               <span style={{ width:6, height:6, borderRadius:'50%', background:isVeg?'#16A34A':'#DC2626', display:'block' }}></span>
             </span>
             <div style={{ minWidth:0 }}>
-              <div style={{ fontWeight:800, fontSize:15, color:'#1A1A1A', lineHeight:1.3, display:'-webkit-box', WebkitLineClamp:2, WebkitBoxOrient:'vertical', overflow:'hidden' }}>{item.name}</div>
+              {/* v2.22.1: the dish name in real bold - bigger, black, with a thin stroke (Manrope stops at 800,
+                  which reads only semi-bold on the tablets); the second language a touch lighter under it */}
+              <div style={{ fontWeight:800, fontSize:17, color:'#000', WebkitTextStroke:'0.45px #000', letterSpacing:'0.1px', lineHeight:1.28, display:'-webkit-box', WebkitLineClamp:2, WebkitBoxOrient:'vertical', overflow:'hidden' }}>{item.name}</div>
               {/* the dish in the event's language, right under the English */}
-              <Loc text={L.dish(item)} block clamp={2} style={{ fontWeight:800, fontSize:15, color:'#7A4A00', lineHeight:1.4, marginTop:2 }} />
+              <Loc text={L.dish(item)} block clamp={2} style={{ fontWeight:600, fontSize:14.5, color:'#7A4A00', lineHeight:1.4, marginTop:2 }} />
             </div>
           </div>
           {item.description && <div style={{ fontSize:12, color:'#888', lineHeight:1.45, marginBottom: L.dishDesc(item) ? 3 : 8, display:'-webkit-box', WebkitLineClamp:2, WebkitBoxOrient:'vertical', overflow:'hidden' }}>{item.description}</div>}
