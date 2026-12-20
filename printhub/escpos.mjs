@@ -12,7 +12,7 @@
 
 export const WIDTH = 48; // characters per line, Font A on 80 mm paper
 // Shown when the Print Hub starts, so anyone can see which KOT layout this copy prints
-export const KOT_LAYOUT = 'Pick up, VOID, covers 1A/2A, notes in big letters on black, VIP name at the top, ITEMS CANCELLED slips, dish NOTE big on guest/captain KOTs';
+export const KOT_LAYOUT = 'Pick up, VOID, covers 1A/2A, notes in big letters on black, VIP name at the top, ITEMS CANCELLED slips, dish NOTE big on guest/captain KOTs, TABLE big + waiter small in the corner + KOT no. once';
 
 // Node has Buffer; a browser (printing straight from the Control Desk, src/lib/printStation.js)
 // gets the few Buffer calls used here on plain byte arrays.
@@ -260,12 +260,21 @@ function kitchenHeader(r, job, backup, withKotNo = false) {
 }
 
 // TABLE / CHAIRS / KOT no + time / Captain, then a dashed line.
+// v2.23: the table number is the biggest thing on the slip: "TABLE" at double size and the
+// number up to 6x on the same line, centred (the printer lines up both sizes on the baseline).
 function tableBlock(r, job, when) {
   if (job.table_number != null && job.table_number !== '') {
-    const t = `TABLE ${job.table_number}`;
-    // as big as fits: 4x (12 columns) or 3x (16 columns), else 2x
-    const mult = t.length <= WIDTH / 4 ? 4 : t.length <= WIDTH / 3 ? 3 : 2;
-    r.bold(true).size(mult).line(t).size(1).bold(false);
+    const t = sanitize(String(job.table_number)).trim();
+    const label = 'TABLE ';
+    // the label takes 12 of the 48 columns at 2x; the number gets as big as fits the rest
+    const mult = Math.min(6, Math.floor((WIDTH - label.length * 2) / Math.max(1, t.length)));
+    r.align('center').bold(true);
+    if (mult >= 2) r.size(2).text(label).size(mult).text(t).raw(LF);
+    else {
+      r.size(2);
+      for (const l of wrap(label + t, WIDTH / 2)) r.line(l);
+    }
+    r.size(1).bold(false).align('left');
   }
   const chairs = chairsText(job.chairs);
   if (chairs) {
@@ -278,14 +287,16 @@ function tableBlock(r, job, when) {
   r.dashes();
 }
 
-// "2 x Penne Arrabbiata" (tall, bold), then its note in big bold letters on a black band as
+// "2 x Penne Arrabbiata" (bold, double size on an order KOT since v2.23, so the counter reads
+// dish and quantity at a glance), then its note in big bold letters on a black band as
 // wide as the slip ("NOTE: JAIN, LESS SPICY") - the same as a Maestro KOT, so the counter
-// cannot miss it. A CANCELLED slip prints the note bold and tall (not double width).
+// cannot miss it. A CANCELLED slip prints the dish in normal size and the note bold and tall
+// (not double width).
 function itemLines(r, items, { big }) {
   for (const it of items) {
     const prefix = `${it.qty} x `;
-    r.bold(true).size(1, big ? 2 : 1);
-    for (const l of wrap(prefix + it.name, WIDTH, prefix.length)) r.line(l);
+    r.bold(true).size(big ? 2 : 1);
+    for (const l of wrap(prefix + it.name, big ? WIDTH / 2 : WIDTH, prefix.length)) r.line(l);
     if (it.note) {
       if (big) {
         r.size(2);
@@ -307,7 +318,7 @@ function footer(r, job, now) {
   r.feed(2).cut();
 }
 
-// The KOT number first and biggest, white on black across the paper - the same
+// The KOT number first, big, white on black across the paper - the same
 // as the slip the desk prints, because runners and counters work by KOT number.
 function kotNoBox(r, job) {
   const no = sanitize(job.kot_no == null ? '' : String(job.kot_no)).trim();
@@ -333,24 +344,19 @@ function buildOrder(job, { backup, now }) {
   itemLines(r, items, { big: true });
   r.dashes();
   r.bold(true).size(1, 2).line(`Total items: ${totalQty(items)}`).size(1).bold(false);
-  waiterBox(r, job);
-  // and again at the bottom: the slip is found by its KOT number from either end
-  if (job.kot_no) { r.dashes(); kotNoBox(r, job); }
+  waiterCorner(r, job);
+  // v2.23: the KOT number is printed once, at the top (it was repeated here at the bottom)
   footer(r, job, now);
   return r.toBuffer();
 }
 
-// One KOT per category (guest / captain events): the waiter the desk assigned, as big as fits,
-// at the bottom where the runner looks for it
-function waiterBox(r, job) {
-  const w = job.waiter_label == null ? '' : String(job.waiter_label).trim();
+// One KOT per category (guest / captain events): the waiter the desk assigned, in small plain
+// letters in the bottom-right corner. v2.23: it was a big box like the table's and runners
+// mixed the two numbers up.
+function waiterCorner(r, job) {
+  const w = job.waiter_label == null ? '' : sanitize(String(job.waiter_label)).trim();
   if (!w) return;
-  r.dashes();
-  r.align('center').bold(true).size(1).line('WAITER');
-  const mult = w.length <= WIDTH / 4 ? 4 : w.length <= WIDTH / 3 ? 3 : 2;
-  r.size(mult);
-  for (const l of wrap(w, Math.floor(WIDTH / mult))) r.line(l);
-  r.size(1).bold(false).align('left');
+  r.align('right').smallFont(true).bold(false).size(1).line(`Waiter ${w}`).smallFont(false).align('left');
 }
 
 function buildCancel(job, { backup, now }) {

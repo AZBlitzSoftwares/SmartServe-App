@@ -31,11 +31,19 @@ export function printKotWindow(order, isHelp, eventName, opts = {}) {
   // when there is one, otherwise print whatever is there.
   const wRaw = order.waiters?.name || ''
   const wNum = wRaw.match(/\(([^)]+)\)\s*$/)
-  const waiterLabel = wRaw ? (wNum ? wNum[1] : wRaw) : '--'
+  const waiterLabel = wRaw ? (wNum ? wNum[1] : wRaw) : ''
+  // v2.23: the waiter is small, plain text in the bottom-right corner. It used to be a
+  // big box like the table's, and runners mixed the two numbers up. Not printed when
+  // no waiter is assigned yet.
+  const waiterSmall = waiterLabel ? `<span class="waiter-small">Waiter ${esc(waiterLabel)}</span>` : ''
+  // v2.23: the table number is the biggest thing on the slip; long table names step down
+  const tableLen = String(tableNum).length
+  const tablePt = tableLen <= 3 ? 56 : tableLen <= 5 ? 44 : tableLen <= 8 ? 32 : 24
   const orderId = '#' + order.id.slice(-6).toUpperCase()
   // The number the slip is found by - the KOT number, or on an event that prints
-  // one slip per order (no KOT numbers) the order number - big, white on black,
-  // at the top AND at the bottom of the slip. Help slips keep their layout.
+  // one slip per order (no KOT numbers) the order number - white on black at the
+  // top of the slip. v2.23: printed once (it was at the bottom too). Help slips
+  // have none.
   const idLabel = order.kotNo ? 'KOT NO.' : isHelp ? '' : 'ORDER NO.'
   const idNum = order.kotNo || (isHelp ? '' : orderId.slice(1))
   // 40pt fits CH-1023 on 80 mm paper; longer numbers (CH-10234, ABCD-99999) step down
@@ -118,16 +126,15 @@ body {
 .row span:first-child {
   min-width: 14mm;
 }
-/* One box shape for all three - table at the top, captain under it,
-   waiter at the very bottom. The supervisor is handed a slip by a waiter
-   and has to find two numbers on it fast, under hall lighting, on thermal
-   paper. Same shape in the same place every time beats three different
-   treatments, and everything is a size up from before because they were
-   genuinely struggling to read it. */
+/* v2.23: the TABLE box is the only big box on the slip. The waiter number used to
+   sit in an identical box at the bottom and runners delivered to the waiter's
+   number; now the waiter is small text in the bottom corner. The table number
+   is in a heavy sans-serif face (thick strokes print darker on thermal paper
+   than Courier) and much bigger than before. */
 .big-box {
-  border: 3px solid #000000;
+  border: 4px solid #000000;
   text-align: center;
-  padding: 2mm 1mm;
+  padding: 1mm 1mm 1.5mm;
   margin: 2.5mm 0;
 }
 .big-label {
@@ -137,10 +144,12 @@ body {
   color: #000000;
 }
 .big-num {
-  font-size: 34pt;
+  font-family: 'Arial Black', 'Arial Bold', Arial, Helvetica, sans-serif;
+  font-size: 56pt;
   font-weight: 900;
-  line-height: 1.05;
+  line-height: 1;
   color: #000000;
+  word-break: break-word;
 }
 /* A name rather than a number, so it has to survive being long */
 .big-text {
@@ -179,13 +188,18 @@ body {
   font-weight: 900;
   color: #000000;
 }
+/* v2.23: dish and quantity a size up, in bold sans-serif, so the counter reads
+   them at a glance */
 .item-row {
-  font-size: 13pt;
-  font-weight: 900;
-  padding: 1.4mm 0;
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 16pt;
+  font-weight: 700;
+  line-height: 1.2;
+  padding: 1.6mm 0;
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
+  align-items: baseline;
   border-bottom: 1.2px dashed #000000;
   color: #000000;
   word-break: break-word;
@@ -209,6 +223,8 @@ body {
   text-transform: uppercase;
 }
 .item-qty {
+  font-family: 'Arial Black', 'Arial Bold', Arial, Helvetica, sans-serif;
+  font-size: 20pt;
   font-weight: 900;
   white-space: nowrap;
   color: #000000;
@@ -264,12 +280,24 @@ body {
   margin: 1mm 0 2mm;
   word-break: break-word;
 }
+/* Last line: the app name, and the waiter small in the bottom-right corner */
 .footer {
-  text-align: center;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
   font-size: 9pt;
   font-weight: bold;
   color: #000000;
   margin-top: 2mm;
+}
+.footer-solo {
+  justify-content: center;
+}
+.waiter-small {
+  font-size: 8pt;
+  font-weight: normal;
+  white-space: nowrap;
+  padding-left: 2mm;
 }
 </style>
 </head>
@@ -285,7 +313,7 @@ ${isHelp ? `<div class="row"><span>Help:</span><span>${orderId}</span></div>` : 
 <hr class="divider-dash"/>
 <div class="big-box">
 <div class="big-label">TABLE</div>
-<div class="big-num">${tableNum}</div>
+<div class="big-num" style="font-size:${tablePt}pt">${esc(tableNum)}</div>
 </div>
 ${captainName ? `<div class="row"><span>Captain:</span><span>${captainName}</span></div>` : ''}
 <hr class="divider"/>
@@ -300,12 +328,9 @@ ${String(i.note || '').trim() ? '<div class="item-note">NOTE: ' + esc(String(i.n
 <span>Total Items</span>
 <span>${(order.order_items||[]).reduce((s,i)=>s+i.quantity,0)}</span>
 </div>
-<div class="big-box">
-<div class="big-label">WAITER</div>
-<div class="big-num">${waiterLabel}</div>
-</div>
-${idBox}
-<div class="footer">-- Janu's Smart Serve --</div>
+${waiterSmall
+  ? `<div class="footer"><span>Janu's Smart Serve</span>${waiterSmall}</div>`
+  : `<div class="footer footer-solo">-- Janu's Smart Serve --</div>`}
 </body>
 </html>`)
   w.document.close()

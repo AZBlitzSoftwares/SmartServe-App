@@ -106,8 +106,11 @@ test('the Virtual Printers page is served and the state lists every slip, newest
   // slips carry styled runs for the page: big table line, reversed note
   const lines = p0.slips[0].lines;
   const table = lines.find((l) => l.runs.map((r) => r.text).join('') === 'TABLE 8');
-  assert.equal(table.runs[0].w, 4);
-  assert.equal(table.runs[0].bold, true);
+  // v2.23: "TABLE " at 2x and the number at 6x on the same line
+  assert.equal(table.runs[0].w, 2);
+  assert.equal(table.runs[1].w, 6);
+  assert.equal(table.runs[1].text, '8');
+  assert.equal(table.runs[1].bold, true);
   // v2.22: the dish note is one white-on-black band, double size, as wide as the slip
   const note = lines.find((l) => l.runs.some((r) => r.text.trim() === 'NOTE: JAIN'));
   assert.equal(note.runs.length, 1);

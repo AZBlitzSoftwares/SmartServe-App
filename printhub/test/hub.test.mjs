@@ -382,8 +382,8 @@ test('a guest / captain event printing one KOT per category is printed too, with
   const text = p.jobs[0].decoded.lines.map((l) => l.text).join('\n');
   assert.match(text, /STARTERS/);
   assert.match(text, /TABLE 7/);
-  assert.match(text, /WAITER/);
-  assert.match(text, /\b12\b/);
+  assert.match(text, /Waiter 12/);
+  assert.doesNotMatch(text, /WAITER/);
 });
 
 test('a fixed event id (--event) is used even if not dated today', async (t) => {

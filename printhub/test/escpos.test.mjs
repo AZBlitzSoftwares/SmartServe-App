@@ -54,8 +54,12 @@ test('order KOT: header, table, chairs, KOT no + time, captain, items, note, tot
 
   const table = find(lines, (l) => l.text.trim() === 'TABLE 8');
   assert.ok(table, 'table line');
-  assert.ok(table.w >= 3 && table.h >= 3, 'table number is the biggest text');
-  assert.equal(table.align, 'left');
+  // v2.23: "TABLE" at 2x and the number at 6x on one line, centred - the biggest text on the slip
+  assert.equal(table.align, 'center');
+  assert.equal(table.w, 6, 'table number at 6x');
+  assert.equal(table.h, 6);
+  assert.deepEqual(table.runs.map((x) => [x.text, x.w, x.bold]), [['TABLE ', 2, true], ['8', 6, true]]);
+  assert.ok(lines.every((l) => l === table || l.w < 6), 'nothing else as big as the table number');
 
   const chairs = find(lines, (l) => l.text.trim() === 'CHAIRS 2, 3');
   assert.ok(chairs);
@@ -71,7 +75,7 @@ test('order KOT: header, table, chairs, KOT no + time, captain, items, note, tot
   const item = find(lines, (l) => l.text.trim() === '2 x Penne Arrabbiata');
   assert.ok(item);
   assert.equal(item.bold, true);
-  assert.equal(item.h, 2, 'items are double height');
+  assert.ok(item.w === 2 && item.h === 2, 'v2.23: dish and quantity at double size');
   // v2.22: the dish note in big bold letters on a black band as wide as the slip (as on Maestro)
   const note = find(lines, (l) => l.text.includes('NOTE: JAIN'));
   assert.ok(note, 'note on its own line');
@@ -102,7 +106,8 @@ test('every byte of text is printable ASCII', () => {
   const texts = d.lines.map((l) => l.text.trim());
   assert.ok(texts.includes('CAFE - ARABIC "GRILL"'));
   assert.ok(texts.includes('Captain: Jose'));
-  assert.ok(texts.includes('1 x Shish Taouk x 2 - spicy ?'));
+  // v2.23: the dish prints at double size and wraps under itself
+  assert.match(texts.join(' ').replace(/\s+/g, ' '), /1 x Shish Taouk x 2 - spicy \?/);
   assert.ok(texts.some((t) => t.includes('NOTE: NO "ONION"@')), 'control bytes in a note are dropped, not sent');
   assert.equal(d.unknown, 0);
 });
@@ -349,17 +354,26 @@ test('order and cancel KOTs start with the KOT number, big, white on black (same
     assert.equal(lines[1].text.length * 4, WIDTH);
     assert.equal(lines[2].text.trim(), 'ITALIAN KITCHEN', kind + ': then the counter name');
   }
-  // order KOT: the same box again at the bottom, after the waiter
+  // v2.23: order KOT: the KOT number once (top only); the waiter small, plain, bottom-right
   const ol = decodeEscPos(buildKot({ ...orderJob, kot_no: 'K-022', waiter_label: '07' })).lines.filter((l) => l.text.trim());
   const rev = ol.map((l, i) => [l, i]).filter(([l]) => l.reverse && l.text.trim() === 'K-022').map(([, i]) => i);
-  assert.equal(rev.length, 2, 'KOT number printed twice');
-  assert.ok(rev[1] > ol.findIndex((l) => l.text.trim() === 'WAITER'), 'second one below the waiter');
+  assert.deepEqual(rev, [1], 'KOT number printed once, at the top');
+  assert.ok(!ol.some((l) => l.text.trim() === 'WAITER'), 'no big WAITER box');
+  const wl = ol.find((l) => l.text.trim() === 'Waiter 07');
+  assert.ok(wl, 'waiter line');
+  assert.ok(wl.small && !wl.bold && !wl.reverse && wl.w === 1 && wl.h === 1 && wl.align === 'right', 'waiter: small font, plain, right corner');
+  assert.ok(ol.indexOf(wl) > ol.findIndex((l) => l.text.trim().startsWith('Total items')), 'waiter at the bottom, under the total');
+  assert.ok(ol.indexOf(wl) < ol.findIndex((l) => l.text.includes('printed')), 'above the footer');
+  // no waiter assigned: no waiter line
+  assert.ok(!textLines(buildKot({ ...orderJob, kot_no: 'K-022' })).some((t) => t.includes('Waiter')));
   // no KOT number: no box
   const plain = decodeEscPos(buildKot({ ...orderJob, kot_no: null })).lines.filter((l) => l.text.trim());
   assert.equal(plain[0].text.trim(), 'ITALIAN KITCHEN');
   // a long number still fits
   const long = decodeEscPos(buildKot({ ...orderJob, kot_no: 'COUNTER1-0123' })).lines;
-  for (const l of long) assert.ok(l.text.length * l.w <= WIDTH, 'fits the paper: ' + l.text);
+  // a line may mix sizes (TABLE 2x + number 6x): measure each run at its own size
+  const cols = (l) => (l.small ? 0 : l.runs.reduce((n, x) => n + x.text.length * x.w, 0));
+  for (const l of long) assert.ok(cols(l) <= WIDTH, 'fits the paper: ' + l.text);
 });
 
 test('guest / captain KOT: a long dish note wraps inside the slip, every line on black', () => {
@@ -375,4 +389,31 @@ test('guest / captain KOT: a long dish note wraps inside the slip, every line on
     assert.ok(l.bold && l.w === 2 && l.h === 2);
   }
   assert.equal(band.map((l) => l.text.trim()).join(' '), 'NOTE: ' + long.toUpperCase());
+});
+
+test('v2.23: table numbers of any length fit the paper, as big as they can', () => {
+  for (const [t, mult] of [[7, 6], [13, 6], [101, 6], ['1234', 6], ['VIP-12', 6], ['LAWN-A-12', 4], ['GARDEN TABLE 14', 2]]) {
+    const lines = decodeEscPos(buildKot({ ...orderJob, table_number: t })).lines;
+    const tl = lines.find((l) => l.text.trim() === `TABLE ${t}`);
+    assert.ok(tl, `TABLE ${t} on one line`);
+    assert.equal(tl.w, mult, `TABLE ${t} number at ${mult}x`);
+    const used = tl.runs.reduce((n, x) => n + x.text.length * x.w, 0);
+    assert.ok(used <= WIDTH, `TABLE ${t} fits: ${used} of ${WIDTH} columns`);
+  }
+  // longer than one line: wraps at double size, still starts with TABLE
+  const t = 'THE BIG GARDEN NEAR THE GATE 14';
+  const lines = textLines(buildKot({ ...orderJob, table_number: t }));
+  assert.ok(lines.some((l) => l.startsWith('TABLE THE BIG')));
+});
+
+test('v2.23: a dish name too long for one line wraps under itself at double size', () => {
+  const lines = decodeEscPos(buildKot({ ...orderJob, items: [{ name: 'Jeera Rice With Punjabi Kadhi Pakoda', qty: 12 }] })).lines;
+  const at = lines.findIndex((l) => l.text.startsWith('12 x Jeera'));
+  assert.ok(at > 0);
+  const dish = [];
+  for (let i = at; i < lines.length && lines[i].w === 2 && !lines[i].text.startsWith('---'); i++) dish.push(lines[i]);
+  assert.ok(dish.length >= 2, 'wrapped');
+  for (const l of dish) assert.ok(l.text.length <= WIDTH / 2 && l.bold && l.h === 2);
+  assert.ok(dish.slice(1).every((l) => l.text.startsWith('     ')), 'continuation indented under the dish name');
+  assert.equal(dish.map((l) => l.text.trim()).join(' '), '12 x Jeera Rice With Punjabi Kadhi Pakoda');
 });
