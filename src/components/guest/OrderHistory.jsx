@@ -52,12 +52,23 @@ export default function OrderHistory({ tableData, eventData, onClose, addToCart,
         setBusyId(null); return
       }
       const ids = lines.map(oi => oi.menu_items.id)
-      const { data: live } = await supabase.from('menu_items')
+      const { data: live, error: liveErr } = await supabase.from('menu_items')
         .select('id, name, description, is_veg, category_id')
         .in('id', ids).eq('is_available', true)
+      if (liveErr) throw liveErr
+      // v2.23: the same rule as the menu: a dish whose category or course is hidden at
+      // the desk (Menu › LIVE / HIDDEN) is hidden too. Before, only the dish's own
+      // switch was checked, so with every course hidden before service a guest could
+      // still order the set-up test orders again from History.
+      const catIds = [...new Set((live || []).map(m => m.category_id).filter(Boolean))]
+      const { data: shownCats, error: catErr } = catIds.length
+        ? await supabase.from('menu_categories').select('id').in('id', catIds).eq('is_visible', true)
+        : { data: [], error: null }
+      if (catErr) throw catErr
+      const shown = new Set((shownCats || []).map(c => c.id))
 
       const liveById = {}
-      ;(live || []).forEach(m => { liveById[m.id] = m })
+      ;(live || []).filter(m => shown.has(m.category_id)).forEach(m => { liveById[m.id] = m })
 
       const gone = []
       let added = 0

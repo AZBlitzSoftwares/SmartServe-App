@@ -1044,9 +1044,11 @@ export default function GuestApp() {
 
   /* A dish hidden at the desk leaves the cart as well: hidden usually means
      sold out, and it must not be ordered after all (v2.20). The menu screen
-     reports what it shows after every successful load. */
+     reports what it shows after every successful load. v2.23: also when that is
+     nothing at all - every course hidden before service - the cart is emptied
+     (before, an empty menu left the cart as it was and it could still be ordered). */
   const pruneCart = useCallback(available => {
-    if (!Array.isArray(available) || available.length === 0) return
+    if (!Array.isArray(available)) return
     const ok = new Set(available.map(i => i.id))
     const gone = (cartRef.current || []).filter(c => !ok.has(c.id))
     if (!gone.length) return
