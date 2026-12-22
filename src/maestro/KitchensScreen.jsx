@@ -42,12 +42,14 @@ export default function KitchensScreen({ eventData }) {
       supabase.from('kitchens').select('*').eq('event_id', ev.id).eq('is_active', true).order('sort_order'),
       supabase.from('kots').select(cols).eq('event_id', ev.id).eq('kind', 'order').eq('status', 'open')
         .neq('stage', 'dispatched').is('served_at', null).gte('created_at', since).order('fired_at'),
-      supabase.from('kots').select('id,kitchen_id').eq('event_id', ev.id).eq('kind', 'order').eq('status', 'delivered').gte('created_at', since).limit(5000),
+      // only counted: the kitchen alone packs down to almost nothing
+      supabase.from('kots').select('kitchen_id').eq('event_id', ev.id).eq('kind', 'order').eq('status', 'delivered').gte('created_at', since).limit(5000),
     ])
     if (colsOk.current && open.error && /column|42703/i.test(`${open.error.code} ${open.error.message}`)) { colsOk.current = false; throw open.error }
     for (const r of [kitchens, open]) if (r.error) throw r.error
     return { ev: evr.data || ev, kitchens: kitchens.data || [], open: open.data || [], done: done.error ? [] : (done.data || []) }
-  }, { eventId: ev.id, tables: ['kots', 'kitchens'], intervalMs: 3000, minGapMs: 1500 })
+  }, { eventId: ev.id, tables: ['kots', 'kitchens'], intervalMs: 3000, minGapMs: 1500,
+    laptop: { keys: [`kt:${ev.id}`, `ks:${ev.id}`, 'p:event'], gapMs: 500, safetyMs: 45000 } })
 
   const d = q.data
   const E = d?.ev || ev

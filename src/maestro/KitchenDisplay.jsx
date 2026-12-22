@@ -14,6 +14,7 @@ import { unlockChime, playChatChime, chimeReady } from '../lib/chime'
 import { serviceDates, sessionStillCurrent } from '../components/guest/deviceEntry'
 import { setSignOutReason, takeSignOutReason, setUnsavedCheck } from '../lib/appUpdate'
 import logo from '../assets/janus_logo.jpg'
+import { onLive } from '../lib/laptopLive'
 import LaptopServerSwitch from '../components/LaptopServerSwitch'
 import './maestro.css'
 import { lateMinutes, useLive, useNow, rpc, rpcRetry, isMissingFn, errText, mmss, clockText, loadMenu, coursesOf, shortCourses, splitNote, kotMatches, tc } from './msData'
@@ -147,10 +148,11 @@ function KitchenScreen({ session, onSignOut }) {
     }
     check()
     const t = setInterval(check, 60000)
+    const offLive = onLive([`b:${event.id}`], check)   // on the event laptop: at once
     const vis = () => { if (document.visibilityState === 'visible') check() }
     document.addEventListener('visibilitychange', vis)
-    return () => { stop = true; clearInterval(t); document.removeEventListener('visibilitychange', vis) }
-  }, [barker.id])
+    return () => { stop = true; clearInterval(t); offLive(); document.removeEventListener('visibilitychange', vis) }
+  }, [barker.id, event.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Check in every 30 seconds, so the Control Desk can show this screen as on.
   useEffect(() => {
@@ -166,24 +168,27 @@ function KitchenScreen({ session, onSignOut }) {
   const viewRef = useRef(view)
   viewRef.current = view
   const colsOk = useRef(true)
-  const q = useLive(async () => {
+  const q = useLive(async (changed, prev) => {
     const since = new Date(Date.now() - 12 * 3600e3).toISOString()
     const full = viewRef.current === 'done'
     // a database not yet updated for v2 lacks some columns: then the whole row
     const cols = colsOk.current ? KOT_COLS : '*'
+    // the kitchen and the event's settings only when they changed (on the event laptop)
+    const same = changed && prev && !changed.has(`ks:${event.id}`) && !changed.has('p:event')
     const [kitchen, kots, fin, ev] = await Promise.all([
-      supabase.from('kitchens').select('*').eq('id', kitchenId).maybeSingle(),
+      same ? { data: prev.kitchen } : supabase.from('kitchens').select('*').eq('id', kitchenId).maybeSingle(),
       supabase.from('kots').select(cols).eq('kitchen_id', kitchenId).eq('kind', 'order').eq('status', 'open')
         .neq('stage', 'dispatched').is('served_at', null).gte('created_at', since).order('fired_at'),
-      // Delivered this service, newest first
-      supabase.from('kots').select(full ? cols : 'id,barker').eq('kitchen_id', kitchenId).eq('kind', 'order').eq('status', 'delivered')
+      // Delivered this service, newest first (only counted while the list is closed)
+      supabase.from('kots').select(full ? cols : 'barker').eq('kitchen_id', kitchenId).eq('kind', 'order').eq('status', 'delivered')
         .gte('created_at', since).order('dispatched_at', { ascending: false, nullsFirst: false }).limit(full ? 300 : 3000),
-      supabase.from('events').select('id,late_minutes,name,courses').eq('id', event.id).maybeSingle(),
+      same ? { data: prev.ev } : supabase.from('events').select('id,late_minutes,name,courses').eq('id', event.id).maybeSingle(),
     ])
     if (colsOk.current && kots.error && /column|42703/i.test(`${kots.error.code} ${kots.error.message}`)) { colsOk.current = false; throw kots.error }
     for (const r of [kitchen, kots, fin]) if (r.error) throw r.error
     return { kitchen: kitchen.data, kots: kots.data || [], ev: ev.data || event, done: fin.data || [] }
-  }, { eventId: event.id, tables: ['kots'], intervalMs: 2500, filter: `kitchen_id=eq.${kitchenId}` })
+  }, { eventId: event.id, tables: ['kots'], intervalMs: 2500, filter: `kitchen_id=eq.${kitchenId}`,
+    laptop: { keys: [`k:${kitchenId}`, `ks:${event.id}`, 'p:event'], gapMs: 80 } })
   const d = q.data
   // KOTs delivered on this screen whose change has not come back from the server yet
   const [gone, setGone] = useState(() => new Set())
@@ -193,7 +198,7 @@ function KitchenScreen({ session, onSignOut }) {
     if ([...gone].some(id => !still.has(id))) setGone(g => new Set([...g].filter(id => still.has(id))))
   }, [d]) // eslint-disable-line react-hooks/exhaustive-deps
   // opening Delivered loads the full list at once
-  const reloadQ = q.reload
+  const reloadQ = q.refresh
   useEffect(() => { if (view === 'done') reloadQ() }, [view, reloadQ])
   const kitchen = d?.kitchen
   const late = lateMinutes(kitchen, d?.ev || event)
@@ -249,7 +254,7 @@ function KitchenScreen({ session, onSignOut }) {
     setGone(g => new Set(g).add(k.id))
     try {
       let r
-      try { r = await rpcRetry('ms_deliver', { p_kot_ids: [k.id], p_by: barker.name }) }
+      try { r = await rpcRetry('ms_deliver', { p_kot_ids: [k.id], p_by: barker.name }, { tries: 5, timeoutMs: 8000 }) }
       catch (e) {
         if (!isMissingFn(e)) throw e
         // an older database without ms_deliver
@@ -423,7 +428,7 @@ function KitchenScreen({ session, onSignOut }) {
             </div>
             <div className="row">
               <button className="btn btn-ghost" onClick={() => setSheet('soldout')}>Sold out dishes</button>
-              <button className="btn btn-ghost" onClick={() => { setSheet(null); q.reload() }}>Refresh</button>
+              <button className="btn btn-ghost" onClick={() => { setSheet(null); q.refresh() }}>Refresh</button>
               <button className="btn btn-ghost" style={{ color: 'var(--red)' }} onClick={onSignOut}>Sign out</button>
             </div>
           </div>

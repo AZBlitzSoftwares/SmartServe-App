@@ -33,7 +33,8 @@ export default function TableView({ ev, table, caps = [], kitchens = [], readOnl
     // VIP guests are optional (an older database has no list): the table view works without them
     return { items: items.data || [], kots: kots.data || [], covers: covers.data || [], vips: vips.error ? [] : vips.data || [] }
   }, { eventId: ev.id, tables: ['ms_items', 'kots', 'ms_covers'], intervalMs: 3000, deps: [table],
-    filter: `table_number=eq.${table}`, match: row => row.event_id === ev.id })
+    filter: `table_number=eq.${table}`, match: row => row.event_id === ev.id,
+    laptop: { keys: [`c:${ev.id}:${table}:*`] } })
   const d = q.data || { items: [], kots: [], covers: [] }
 
   const kotById = useMemo(() => Object.fromEntries(d.kots.map(k => [k.id, k])), [d.kots])

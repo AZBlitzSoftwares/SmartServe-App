@@ -712,3 +712,6 @@
 .ms .helpbar .hb button:disabled{opacity:.6}
 .ms .helpbar .hbm{font-size:12.5px;opacity:.92}
 @keyframes hbpulse{0%,100%{background:#DC2626}50%{background:#B91C1C}}
+
+/* v2.24 · a message never takes the captain's or the barker's next tap: it goes to the button under it */
+.ms.cap-app .toast:not(.err), .ms.kd .toast:not(.err) { pointer-events: none; }

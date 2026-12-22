@@ -2,8 +2,9 @@
 //   /             the app (captain/guest tablets), /waiter, /supervisor
 //   /rest/v1/...  the database API (PostgREST) on the same paths as Supabase
 //   /media/...    pictures and videos downloaded by prepare
-// Realtime is not offered (404): every screen of the app also polls every few
-// seconds, so it works without it.
+// Supabase Realtime is not offered (404). The Maestro screens are told of
+// changes through this laptop's own connection (/__ss/live, push.mjs); the
+// other screens ask /__ss/rev, a change counter of a few bytes.
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -21,6 +22,7 @@ import { countPending, describeUpload, lastUpload, uploadAll, cloudAnswers } fro
 import { updatePrinthubConfig } from './printhub.mjs'
 import { prepareApp } from './data.mjs'
 import { openDesk } from './desk.mjs'
+import { createPush, PUSH_TRIGGERS_SQL, keysOf } from './push.mjs'
 
 // QR codes (npm package "qrcode"). Optional: without it the server works the
 // same, the panel and /qr just show the links as text.
@@ -174,7 +176,12 @@ const laptopName = () => { try { return os.hostname().replace(/\.(local|lan|home
 const HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'proxy-authorization', 'upgrade', 'te', 'trailer'])
 
 // The app finds the laptop's API through this line (see src/lib/supabase.js).
+// Links to the internet (the web font, early connections to the cloud) come out
+// of the page: on a venue Wi-Fi without internet they are not refused but wait
+// for an answer that never comes, and the page only counts as loaded after that
+// (20 seconds and more on each tablet, at every start). v2.24
 function injectLocal(html, anonKey) {
+  html = html.replace(/[ \t]*<link\b[^>]*\bhref="https?:\/\/[^"]*"[^>]*>\r?\n?/gi, '')
   const tag = `<script>window.__SS_LOCAL__={url:location.origin,key:${JSON.stringify(anonKey)}}</script>`
   const i = html.indexOf('<script')
   return i >= 0 ? html.slice(0, i) + tag + html.slice(i) : html.replace('</head>', tag + '</head>')
@@ -310,15 +317,19 @@ export async function startCommand({ kotJump = null } = {}) {
   const revBase = Date.now().toString(36)
   let rev = 0
   let revFromDb = false
+  let pushReady = false
   const parts = { live: 0, menu: 0, event: 0, tables: 0, staff: 0 }
   // table: the table a notification names; none: everything may have changed
   function bumpRev(table) {
-    if (!table) { rev++; for (const k of Object.keys(parts)) parts[k]++; return }
+    if (!table) { rev++; for (const k of Object.keys(parts)) parts[k]++; push.everything(); return }
     const part = REV_PARTS[table]
     if (!part) return
     parts[part]++
     if (part === 'live') rev++
+    push.changed([`p:${part}`])
   }
+  // The Maestro screens are told of a change instead of asking for it (push.mjs)
+  const push = createPush({ base: revBase, parts: () => parts })
   const REV_PATHS = /^\/(orders|order_items|kots|sos_requests|sos_request_items|rpc\/(ss_|mk_|ms_))/
   // Fallback (no database notifications): the table a REST write went to
   const tableOfPath = (path) => (REV_PATHS.test(path) ? 'orders' : (/^\/([a-z_]+)/.exec(path) || [])[1])
@@ -331,12 +342,20 @@ export async function startCommand({ kotJump = null } = {}) {
     if (state.stopping) return
     const client = new pg.Client(localDbOptions(local))
     client.on('error', () => {})
-    client.on('end', () => { revFromDb = false; if (!state.stopping) setTimeout(listenForChanges, 3000) })
+    client.on('end', () => { revFromDb = false; pushReady = false; if (!state.stopping) setTimeout(listenForChanges, 3000) })
     try {
       await client.connect()
       await client.query(REV_TRIGGERS_SQL)
-      client.on('notification', (m) => bumpRev(m && m.payload))
+      client.on('notification', (m) => { if (m?.channel === 'ss_ms') push.changed(keysOf(m.payload)); else bumpRev(m && m.payload) })
       await client.query('listen ss_rev')
+      try {
+        await client.query(PUSH_TRIGGERS_SQL)
+        await client.query('listen ss_ms')
+        pushReady = true
+      } catch (e) {
+        pushReady = false // the Maestro screens then reload on a timer, as before v2.24
+        logLine('server', `live changes for Maestro off: ${e.message}`)
+      }
       revFromDb = true
       bumpRev()
     } catch (e) {
@@ -400,7 +419,9 @@ export async function startCommand({ kotJump = null } = {}) {
       if (p === '/__ss/rev') {
         const out = {}
         for (const [k, v] of Object.entries(parts)) out[k] = `${revBase}.${v}`
-        return sendJson(res, 200, { rev: `${revBase}.${rev}`, parts: out })
+        // ?k=c:<event>:7:*,p:menu : those subjects' counters (a device without the open connection)
+        const want = pushReady ? new URL(req.url, 'http://x').searchParams.get('k') : null
+        return sendJson(res, 200, { rev: `${revBase}.${rev}`, parts: out, push: pushReady, ...(want ? { now: Date.now(), k: push.valuesFor(want.split(',').slice(0, 100)) } : {}) })
       }
       if (p === '/__ss/ping') return sendJson(res, 200, { ok: true, app: 'smartserve-local' })
       if (p === '/__ss/health') return sendJson(res, 200, health())
@@ -451,8 +472,17 @@ export async function startCommand({ kotJump = null } = {}) {
       res.end(html)
     }, (e) => sendJson(res, 500, { message: `QR page: ${e.message}` }))
   }
-  // Realtime websockets: refused, the app falls back to polling.
-  server.on('upgrade', (req, socket) => socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'))
+  // The devices' connections stay open between taps: a tap then needs no new
+  // connection, and a request never meets one that is just being closed.
+  server.keepAliveTimeout = 75000
+  server.headersTimeout = 80000
+  // Maestro screens: the open connection for live changes. The cloud's Realtime
+  // websockets: refused, the app falls back to polling.
+  server.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => {})
+    if (pushReady && String(req.url || '').split('?')[0] === '/__ss/live') return push.upgrade(req, socket, head)
+    socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+  })
   server.on('clientError', (err, socket) => { try { socket.destroy() } catch { /* gone */ } })
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(cfg.port, '0.0.0.0', resolve) }).catch(failStart)
   writeRun()
@@ -596,6 +626,10 @@ export async function startCommand({ kotJump = null } = {}) {
     const k = s.kots === undefined ? '' : `   KOTs ${s.kots}   waiting to print ${s.to_print}   print failed ${s.print_failed}`
     L.push(` STATUS  Database ${s.pg ? 'OK' : 'DOWN'}   API ${s.api ? 'OK' : 'DOWN'}   Orders ${s.orders ?? '-'}${k}`)
     L.push(`         Tablets/phones seen in the last 2 minutes: ${s.devices ?? 0}`)
+    if (push.count() || snap.events.some((e) => e.maestro)) {
+      L.push(pushReady ? ` LIVE    Maestro screens connected now: ${push.count()} (captain tablets, kitchen screens, desk, big screens)`
+        : ' LIVE    Maestro screens reload every few seconds (live changes are off - see data/logs)')
+    }
     L.push(` CLOUD   ${uploadLine()}`)
     const al = announceLine()
     if (al) L.push(al)
@@ -744,6 +778,7 @@ export async function startCommand({ kotJump = null } = {}) {
     if (announcing) await announcing.catch(() => {}) // a late "running" must not land after "stopped"
     if (state.announce?.ok) await announce(true).catch(() => {}) // tablets stop offering this laptop
     if (state.uploadChild) try { state.uploadChild.kill() } catch { /* gone */ }
+    push.close()
     server.close()
     server.closeAllConnections?.()
     await finalUpload().catch((e) => logLine('server', `final upload: ${e.stack || e}`))

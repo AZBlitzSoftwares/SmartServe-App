@@ -130,6 +130,20 @@ not the laptop. Set it up like this:
 
 ---
 
+### Smart Serve Maestro on the laptop (v2.24)
+
+Each captain tablet, kitchen screen, desk and big screen keeps one connection open to the laptop and is
+told the moment something changes for its own table or kitchen; nothing asks every few seconds any more.
+The server window shows it: `LIVE    Maestro screens connected now: 14`. Count your screens: the number
+should match. A screen that is missing still works (it asks every 1.5 s instead), but look at its Wi-Fi.
+
+- **+** and **Pick up** never wait: both are kept on the tablet and sent again until the laptop has them,
+  each exactly once. `Not sent · retrying` in red means the tablet cannot reach the laptop right now.
+- **Offline** at the top of a screen: no answer from the laptop for a few seconds. It comes back by itself.
+- The Wi-Fi needs no internet: the laptop's pages ask nothing from it.
+- Every screen must have been opened from this laptop's address after the kit was updated: close the app
+  fully on the tablet and open it again once.
+
 ## The day before (with internet)
 
 1. Finish the event set-up on the cloud first (menu, kitchens and printers, captains, waiters, PINs).

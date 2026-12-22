@@ -8,6 +8,7 @@
    Realtime, and a weak venue network drops sockets). */
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { supabase } from '../lib/supabase'
+import { laptopLive, onLive, onLink, doubtLink, liveOpen, serverNow } from '../lib/laptopLive'
 
 export const STAGES = ['new', 'received', 'in_prep', 'ready', 'dispatched']
 export const STAGE_LABEL = { new: 'New', received: 'Received', in_prep: 'In Preparation', ready: 'Ready', dispatched: 'Dispatched' }
@@ -221,21 +222,28 @@ export function errText(e, fallback = 'Something went wrong. Please try again.')
   return raw ? raw : fallback
 }
 
-export async function rpc(name, args) {
-  const { data, error } = await supabase.rpc(name, args)
-  if (error) throw error
+// timeoutMs: give up on an answer sooner than the app's own limit, for calls that are sent again
+export async function rpc(name, args, timeoutMs = 0) {
+  let q = supabase.rpc(name, args), to = null
+  if (timeoutMs) { const c = new AbortController(); to = setTimeout(() => c.abort(), timeoutMs); q = q.abortSignal(c.signal) }
+  const { data, error } = await q
+  clearTimeout(to)
+  if (error) { if (isNetErr(error)) doubtLink(); throw error }
   return data
 }
 
 // A call that only failed to get through (weak network), not one the server refused
-export const isNetErr = e => /fetch|network|Failed to|Load failed|timed? ?out|ECONN|503|502|504/i.test(String(e?.message || e?.details || e || ''))
+export const isNetErr = e => /fetch|network|Failed to|Load failed|timed? ?out|abort|ECONN|503|502|504/i.test(String(e?.message || e?.details || e || ''))
+// Worth sending again with the same reference: not reached, the server busy or starting, or two
+// copies of the same call at the same moment (the next answer is the first one's result)
+export const isAgainErr = e => isNetErr(e) || /^(SS503|PGRST00\d|57014|57P0\d|53\d{3}|40001|40P01|08\d{3}|23505)$/.test(String(e?.code || ''))
 // The server has no such function yet (its SQL update has not been run)
 export const isMissingFn = e => e?.code === 'PGRST202' || e?.code === '42883' || /could not find the function|function .* does not exist/i.test(String(e?.message || ''))
 
 // rpc() for calls that are safe to repeat: a weak network gets a few more tries
-export async function rpcRetry(name, args, { tries = 4, waitMs = 1200 } = {}) {
+export async function rpcRetry(name, args, { tries = 4, waitMs = 1200, timeoutMs = 0 } = {}) {
   for (let i = 1; ; i++) {
-    try { return await rpc(name, args) } catch (e) {
+    try { return await rpc(name, args, timeoutMs) } catch (e) {
       if (i >= tries || !isNetErr(e)) throw e
       await new Promise(r => setTimeout(r, waitMs * i))
     }
@@ -269,8 +277,15 @@ export function deliveredAt(item, kot) {
    While Realtime is connected the timer only reloads every idleMs (default 4 x
    intervalMs, at least 12 s), which keeps a weak connection free; when Realtime is
    down (the laptop server has none, or the connection dropped) it reloads every
-   intervalMs, and once Realtime is back it reloads straight away. */
-export function useLive(load, { eventId, tables = [], intervalMs = 4000, deps = [], filter = null, match = null, idleMs = null, minGapMs = 800 } = {}) {
+   intervalMs, and once Realtime is back it reloads straight away.
+
+   On the event laptop (v2.24) none of these timers run: `laptop.keys` names what the screen
+   shows (lib/laptopLive) and the laptop says when it changed. load(changed, previous) then gets
+   the subjects that moved, so it can load only those rows; changed is null for a full load (the
+   first one, after a sleep, and every laptop.safetyMs to be sure). laptop.gapMs: at most one
+   reload in that time; in a rush the gap grows (to 1.5 s), so a packed event cannot fill the
+   Wi-Fi with reloads. touch(subjects): load these again. */
+export function useLive(load, { eventId, tables = [], intervalMs = 4000, deps = [], filter = null, match = null, idleMs = null, minGapMs = 800, laptop = null } = {}) {
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
   const [online, setOnline] = useState(true)
@@ -282,27 +297,92 @@ export function useLive(load, { eventId, tables = [], intervalMs = 4000, deps = 
   const again = useRef(false)
   const alive = useRef(true)
   const lastLoad = useRef(0)
+  const lastFull = useRef(0)
+  const changed = useRef(null)      // subjects to load again (a Set); null: everything
+  const prev = useRef(null)         // the last good data
+  const run = useRef(0)             // a load for the table shown before must not land on this one
+  const onLaptop = useRef(false)
+  const loads = useRef([])          // when the last loads ran (on the laptop: how busy it is)
 
-  const reload = useCallback(async () => {
+  const doLoad = useCallback(async () => {
     if (busy.current) { again.current = true; return }
     busy.current = true
+    const mine = run.current
+    let what = null
     try {
       do {
         again.current = false
         lastLoad.current = Date.now()
-        const d = await loadRef.current()
-        if (!alive.current) return
+        if (onLaptop.current) loads.current.push(lastLoad.current)
+        what = prev.current ? changed.current : null
+        changed.current = new Set()
+        if (!what) lastFull.current = Date.now()
+        else if (!what.size) break
+        const d = await loadRef.current(what, prev.current)
+        if (!alive.current || run.current !== mine) { again.current = false; return }
+        prev.current = d
         setData(d); setError(null); setOnline(true)
       } while (again.current)
     } catch (e) {
+      // what could not be loaded is still to load
+      if (run.current === mine) changed.current = what && changed.current ? new Set([...what, ...changed.current]) : null
       if (alive.current) { setError(e); setOnline(false) }
+      doubtLink()
     } finally {
-      busy.current = false
+      if (run.current === mine) busy.current = false
     }
   }, [])
+  const reload = useCallback(() => {
+    // after the screen's own tap the laptop says what changed, before this would have asked
+    if (onLaptop.current && liveOpen() && prev.current && changed.current) return Promise.resolve()
+    changed.current = null
+    return doLoad()
+  }, [doLoad])
+  // everything again, whatever is known (Refresh, or a screen that now shows more)
+  const refresh = useCallback(() => { changed.current = null; return doLoad() }, [doLoad])
+  const touch = useCallback(keys => { if (changed.current) keys.forEach(k => changed.current.add(k)); return doLoad() }, [doLoad])
 
   useEffect(() => {
     alive.current = true
+    run.current++
+    busy.current = false
+    prev.current = null
+    changed.current = null
+    if (laptopLive && laptop?.keys?.length) {
+      const { keys, gapMs = 120, safetyMs = 45000 } = laptop
+      onLaptop.current = true
+      loads.current = []
+      doLoad()
+      let timer = null
+      // the first changes at once; more than 10 loads in 6 seconds: further apart
+      const gap = () => {
+        const t0 = Date.now() - 6000
+        loads.current = loads.current.filter(x => x > t0)
+        const n = loads.current.length
+        return n <= 10 ? gapMs : Math.min(1500, gapMs + (n - 10) * 150)
+      }
+      const soon = (ms) => { if (!timer) timer = setTimeout(() => { timer = null; doLoad() }, Math.max(0, ms)) }
+      const stop = onLive(keys, moved => {
+        if (changed.current) moved.forEach(k => changed.current.add(k))
+        soon(gap() - (Date.now() - lastLoad.current))
+      })
+      const full = () => { changed.current = null; doLoad() }
+      const offLink = onLink(up => { if (up) full(); else setOnline(false) })
+      // a load that failed is tried again soon; a full one now and then, to be sure
+      const t = setInterval(() => {
+        const failed = prev.current === null || changed.current === null || changed.current.size > 0
+        if (!busy.current && !timer && failed && Date.now() - lastLoad.current > 2000) doLoad()
+        else if (Date.now() - lastFull.current > safetyMs) full()
+      }, 1000)
+      const onVis = () => { if (document.visibilityState === 'visible') full() }
+      document.addEventListener('visibilitychange', onVis)
+      return () => {
+        alive.current = false
+        stop(); offLink(); clearInterval(t); clearTimeout(timer)
+        document.removeEventListener('visibilitychange', onVis)
+      }
+    }
+    onLaptop.current = false
     reload()
     let rtOk = false
     const slow = idleMs ?? Math.max(intervalMs * 4, 12000)
@@ -340,15 +420,44 @@ export function useLive(load, { eventId, tables = [], intervalMs = 4000, deps = 
       if (ch) { try { supabase.removeChannel(ch) } catch { /* ignore */ } }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [eventId, intervalMs, filter, ...deps])
+  }, [eventId, intervalMs, filter, laptop?.keys?.join(','), ...deps])
 
-  return { data, error, online, reload }
+  return { data, error, online, reload, refresh, touch }
+}
+
+/* What changed on the event laptop, for a screen that shows covers (keys "c:<event>:<table>:<cover>:i").
+   null: load everything (a full load, or a change without a table). Else { i, k, c }: per kind the
+   covers to load again as [table, cover], or null when nothing of that kind changed. */
+export function changedCovers(changed, eventId) {
+  if (!changed) return null
+  const pre = `c:${eventId}:`
+  const out = { i: new Map(), k: new Map(), c: new Map() }
+  for (const key of changed) {
+    if (!key.startsWith(pre)) continue
+    const [t, c, kind] = key.slice(pre.length).split(':')
+    if (!(Number(t) > 0) || !(Number(c) > 0) || !out[kind]) return null
+    out[kind].set(t + ':' + c, [Number(t), Number(c)])
+  }
+  for (const kind of ['i', 'k', 'c']) out[kind] = out[kind].size ? out[kind] : null
+  return out
+}
+// The rows of those covers only (a few hundred bytes), and the list with them put in
+export const onlyCovers = (q, m) => {
+  const tables = [...new Set([...m.values()].map(x => x[0]))]
+  if (tables.length === 1) return q.eq('table_number', tables[0]).in('cover_no', [...m.values()].map(x => x[1]))
+  if (m.size > 25) return q.in('table_number', tables)
+  return q.or([...m.values()].map(([t, c]) => `and(table_number.eq.${t},cover_no.eq.${c})`).join(','))
+}
+export const putCovers = (list, m, rows) => {
+  const got = new Set((rows || []).map(r => r.table_number + ':' + r.cover_no))
+  return [...list.filter(r => { const at = r.table_number + ':' + r.cover_no; return !m.has(at) && !got.has(at) }), ...(rows || [])]
 }
 
 // One tick per second, for timers.
+// On the event laptop: its clock, not the tablet's own (tablets without internet drift apart).
 export function useNow(ms = 1000) {
-  const [now, setNow] = useState(Date.now())
-  useEffect(() => { const t = setInterval(() => setNow(Date.now()), ms); return () => clearInterval(t) }, [ms])
+  const [now, setNow] = useState(serverNow)
+  useEffect(() => { const t = setInterval(() => setNow(serverNow()), ms); return () => clearInterval(t) }, [ms])
   return now
 }
 

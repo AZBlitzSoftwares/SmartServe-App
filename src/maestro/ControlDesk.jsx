@@ -9,10 +9,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { playChatChime, unlockChime } from '../lib/chime'
+import { laptopLive } from '../lib/laptopLive'
 import logo from '../assets/janus_logo.jpg'
 import './maestro.css'
 import TableView from './TableView'
-import { lateMinutes, useLive, useNow, rpc, errText, mmss, clockText, ago, tc, eventDishes, captainsForCover, coversOf, chairsOf } from './msData'
+import { lateMinutes, useLive, useNow, rpc, errText, mmss, clockText, ago, tc, eventDishes, captainsForCover, coversOf, chairsOf, changedCovers, onlyCovers, putCovers } from './msData'
+
+// Open KOTs with their dishes; finished ones and items: only what the desk shows
+const KCOLS = 'id,kot_no,kitchen_id,kitchen_name,table_number,cover_no,barker,barker_name,course,stage,fired_at,received_at,in_prep_at,ready_at,dispatched_at,served_at,status,kind,print_status,last_error,is_remake,created_at'
+const ICOLS = 'id,table_number,cover_no,course,state,fired_at,served_at,held_at,kitchen_id'
+const BCOLS = 'id,name,side,kitchen_id,is_active,last_seen_at'
+const SCOLS = 'id,table_id,table_number,captain_id,request_type,status,created_at,tables(table_number)'
+const SOS_OPEN = ['open', 'acknowledged', 'in_progress']
 
 const WAIT_MS = 2 * 60000      // a plate Ready this long without a steward is an alert
 
@@ -29,21 +37,23 @@ export default function ControlDesk({ eventData, onShowPrinters, readOnly = fals
   }, [toast])
   const [busy, setBusy] = useState(false)
 
-  const q = useLive(async () => {
+  const q = useLive(async (changed, prev) => {
     const since = new Date(Date.now() - 18 * 3600e3).toISOString()
+    // On the event laptop: only the tables (and the few lists) that changed are loaded again
+    const cov = prev && changedCovers(changed, ev.id)
+    if (cov) return loadChanged(changed, cov, prev, since)
     // Open KOTs with their dishes (alerts name them); finished ones without, as with one KOT
     // per dish an evening adds up to a thousand or more
-    const KCOLS = 'id,kot_no,kitchen_id,kitchen_name,table_number,cover_no,barker,barker_name,course,stage,fired_at,received_at,in_prep_at,ready_at,dispatched_at,served_at,status,kind,print_status,last_error,is_remake,created_at'
     const [evr, kitchens, kotsOpen, kotsDone, items, covers, caps, barkers, sos, sold] = await Promise.all([
       supabase.from('events').select('*').eq('id', ev.id).maybeSingle(),
       supabase.from('kitchens').select('*').eq('event_id', ev.id).eq('is_active', true).order('sort_order'),
       supabase.from('kots').select(KCOLS + ',items').eq('event_id', ev.id).eq('status', 'open').gte('created_at', since),
       supabase.from('kots').select(KCOLS).eq('event_id', ev.id).neq('status', 'open').gte('created_at', since),
-      supabase.from('ms_items').select('id,table_number,cover_no,course,state,fired_at,served_at,held_at,kitchen_id').eq('event_id', ev.id),
+      supabase.from('ms_items').select(ICOLS).eq('event_id', ev.id),
       supabase.from('ms_covers').select('table_number,cover_no,seated_at').eq('event_id', ev.id),
       supabase.from('captains').select('*').eq('event_id', ev.id),
-      supabase.from('barkers').select('id,name,side,kitchen_id,is_active,last_seen_at').eq('event_id', ev.id),
-      supabase.from('sos_requests').select('id,table_id,table_number,captain_id,request_type,status,created_at,tables(table_number)').eq('event_id', ev.id).in('status', ['open', 'acknowledged', 'in_progress']),
+      supabase.from('barkers').select(BCOLS).eq('event_id', ev.id),
+      supabase.from('sos_requests').select(SCOLS).eq('event_id', ev.id).in('status', SOS_OPEN),
       eventDishes(ev.id, 'id,name,is_available,sold_out_at,sold_out_by'),
     ])
     for (const r of [kitchens, kotsOpen, kotsDone, items]) if (r.error) throw r.error
@@ -52,7 +62,44 @@ export default function ControlDesk({ eventData, onShowPrinters, readOnly = fals
       covers: covers.data || [], caps: (caps.data || []).filter(c => c.is_active !== false), barkers: (barkers.data || []).filter(b => b.is_active !== false),
       sos: sos.error ? [] : (sos.data || []), sold: (sold.data || []).filter(m => m.is_available === false && m.sold_out_at),
     }
-  }, { eventId: ev.id, tables: ['kots', 'ms_items', 'ms_covers', 'kitchens', 'sos_requests'], intervalMs: 4000, minGapMs: 2500 })
+  }, { eventId: ev.id, tables: ['kots', 'ms_items', 'ms_covers', 'kitchens', 'sos_requests'], intervalMs: 4000, minGapMs: 2500,
+    laptop: { keys: [`c:${ev.id}:*`, `s:${ev.id}`, `ks:${ev.id}`, `b:${ev.id}`, 'p:menu', 'p:event', 'p:staff'], gapMs: 250, safetyMs: 60000 } })
+  // which kitchen screens are on (they check in every 30 s, which is not a change by itself)
+  const touch = q.touch
+  useEffect(() => {
+    if (!laptopLive) return
+    const t = setInterval(() => touch([`b:${ev.id}`]), 25000)
+    return () => clearInterval(t)
+  }, [touch, ev.id])
+
+  // The laptop named what changed: those covers' rows are replaced as a whole, the rest stays
+  async function loadChanged(changed, cov, prev, since) {
+    const has = k => changed.has(k + ':' + ev.id)
+    const no = Promise.resolve(null)
+    const [kots, items, covers, kitchens, barkers, sos, sold, evr, caps] = await Promise.all([
+      cov.k ? onlyCovers(supabase.from('kots').select(KCOLS + ',items').eq('event_id', ev.id).gte('created_at', since), cov.k) : no,
+      cov.i ? onlyCovers(supabase.from('ms_items').select(ICOLS).eq('event_id', ev.id), cov.i) : no,
+      cov.c ? onlyCovers(supabase.from('ms_covers').select('table_number,cover_no,seated_at').eq('event_id', ev.id), cov.c) : no,
+      has('ks') ? supabase.from('kitchens').select('*').eq('event_id', ev.id).eq('is_active', true).order('sort_order') : no,
+      has('b') ? supabase.from('barkers').select(BCOLS).eq('event_id', ev.id) : no,
+      has('s') ? supabase.from('sos_requests').select(SCOLS).eq('event_id', ev.id).in('status', SOS_OPEN) : no,
+      changed.has('p:menu') ? eventDishes(ev.id, 'id,name,is_available,sold_out_at,sold_out_by') : no,
+      changed.has('p:event') ? supabase.from('events').select('*').eq('id', ev.id).maybeSingle() : no,
+      changed.has('p:staff') ? supabase.from('captains').select('*').eq('event_id', ev.id) : no,
+    ])
+    for (const r of [kots, items, covers, kitchens, barkers, sos, sold, evr, caps]) if (r?.error) throw r.error
+    const out = { ...prev }
+    if (kots) out.kots = putCovers(prev.kots, cov.k, kots.data)
+    if (items) out.items = putCovers(prev.items, cov.i, items.data)
+    if (covers) out.covers = putCovers(prev.covers, cov.c, covers.data)
+    if (kitchens) out.kitchens = kitchens.data || []
+    if (barkers) out.barkers = (barkers.data || []).filter(b => b.is_active !== false)
+    if (sos) out.sos = sos.data || []
+    if (sold) out.sold = (sold.data || []).filter(m => m.is_available === false && m.sold_out_at)
+    if (evr?.data) out.ev = evr.data
+    if (caps) out.caps = (caps.data || []).filter(c => c.is_active !== false)
+    return out
+  }
 
   const d = q.data
   const E = d?.ev || ev

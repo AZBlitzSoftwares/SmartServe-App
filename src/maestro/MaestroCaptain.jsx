@@ -16,17 +16,49 @@
    adds the dishes and picks them up. Full menu shows everything again. A VIP with a fixed
    table and cover is loaded by itself when the captain opens that cover.
    Two captains can share a table and split its covers (Event set-up > Captains). */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import logo from '../assets/janus_logo.jpg'
 import './maestro.css'
 import {
-  coursesOf, courseRank, lateMinutes, dishStatus, deliveredAt, useLive, useNow, loadMenu, rpc, rpcRetry, errText, newRef,
+  coursesOf, courseRank, lateMinutes, dishStatus, deliveredAt, useLive, useNow, loadMenu, rpc, errText, newRef,
   QUICK_NOTES, quickNotesFor, splitNote, joinNote, servedHideMinutes, ago, shortName, tc, coverRange, rangeText, tableRanges, capOrder,
-  isExtraCover, coverLabel, coversOf, tableCovers, spareOwner,
+  isExtraCover, coverLabel, coversOf, tableCovers, spareOwner, isAgainErr, changedCovers, onlyCovers, putCovers,
 } from './msData'
+import { onLink, serverNow } from '../lib/laptopLive'
 
 const ALL = '__all'
+const CAP_KOT = 'id,kot_no,kitchen_id,kitchen_name,table_number,cover_no,barker,stage,fired_at,ready_at,dispatched_at,served_at,status,kind,is_remake,print_status'
+const NOTHING = { items: [], kots: [], covers: [], captains: [] }
+// A dish or a Pick up kept on the tablet for a weak network: sent again this soon, this many at a time
+const SEND_AGAIN_MS = 1500
+const SENDING_MAX = 3
+// A Pick up left unsent on a tablet that was closed is not sent by itself later than this
+const FIRE_STALE_MS = 5 * 60000
+const readList = key => { try { const l = JSON.parse(localStorage.getItem(key) || '[]'); return Array.isArray(l) ? l : [] } catch { return [] } }
+
+/* A list kept on the tablet (localStorage) and on the screen. Every change starts from the list as
+   it is at that moment, never from the copy an earlier drawing of the screen held: a dish tapped
+   while another one was being saved used to be overwritten that way, and was lost (v2.24). */
+function useKeptList(key, onOpen) {
+  const [list, setList] = useState([])
+  const ref = useRef([])
+  const keyRef = useRef(null)
+  const change = useCallback(fn => {
+    const next = fn(ref.current)
+    if (next === ref.current) return
+    ref.current = next
+    try { localStorage.setItem(keyRef.current, JSON.stringify(next)) } catch { /* full, or a private window */ }
+    setList(next)
+  }, [])
+  useLayoutEffect(() => {
+    keyRef.current = key
+    ref.current = onOpen(readList(key))
+    setList(ref.current)
+  }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
+  return [list, change, ref]
+}
+
 const SHOW_DELIVERED_MS = 10000   // Show delivered: 10 seconds to read them, then they hide again
 // "NMA - Mrs Nita Ambani": the VIP guest as the KOT prints it (label, then name)
 const vipName = v => [v?.label, v?.name].map(x => String(x || '').trim()).filter(Boolean).join(' - ')
@@ -228,11 +260,14 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
   // ---------------------------------------------------------- outbox: dishes tapped, being saved
   // Every + is kept on the tablet until the server has it, so a weak network never loses a dish:
   // shown at once as "Saving…", sent straight away, tried again every few seconds if it failed.
-  const outKey = `ms_outbox_${ev.id}_${table}`
-  const [outbox, setOutbox] = useState([])
-  useEffect(() => { try { setOutbox(JSON.parse(localStorage.getItem(outKey) || '[]')) } catch { setOutbox([]) } }, [outKey])
-  useEffect(() => { try { localStorage.setItem(outKey, JSON.stringify(outbox)) } catch { /* full */ } }, [outbox, outKey])
-  const outRef = useRef(outbox); outRef.current = outbox
+  // fire: Pick up was tapped before the dish was saved; it goes to the kitchen right after.
+  const [outbox, setOutbox, outRef] = useKeptList(`ms_outbox_${ev.id}_${table}`,
+    l => l.map(o => (o.fire && Date.now() - (o.fireAt || o.at || 0) > FIRE_STALE_MS ? { ...o, fire: null } : o)))
+  // Pick ups on their way to the kitchen, sent until the server has them (the same reference
+  // each time, so a repeat never makes a second KOT)
+  const [fires, setFires, firesRef] = useKeptList(`ms_fires_${ev.id}_${table}`, l => l.filter(f => Date.now() - (f.at || 0) < FIRE_STALE_MS))
+  // Dishes the server has just sent to the kitchen, until the table's list says so too
+  const [justFired, setJustFired] = useState(() => new Map())
 
   const menuQ = useLive(async () => {
     const [m, vips, evr] = await Promise.all([
@@ -242,18 +277,35 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
       supabase.from('events').select('*').eq('id', ev.id).maybeSingle(),
     ])
     return { ...m, vips: vips.error ? [] : (vips.data || []), ev: evr.data || null }
-  }, { eventId: ev.id, tables: ['ms_vip_guests'], intervalMs: 15000 })
+  }, { eventId: ev.id, tables: ['ms_vip_guests'], intervalMs: 15000,
+    laptop: { keys: ['p:menu', 'p:event', `ks:${ev.id}`, `v:${ev.id}`], gapMs: 400, safetyMs: 120000 } })
   const menu = menuQ.data
   const vips = useMemo(() => menu?.vips || [], [menu])
   const evLive = { ...ev, ...(menu?.ev || {}) }
   // this table's covers (a table can have its own number, set at the desk)
   const coverCount = coversOf(evLive, table)
 
-  const liveQ = useLive(async () => {
-    if (!table) return { items: [], kots: [], covers: [], captains: [] }
+  const liveQ = useLive(async (changed, prev) => {
+    if (!table) return NOTHING
+    // On the event laptop: only the covers that changed, and only what changed of them
+    const cov = prev && changedCovers(changed, ev.id)
+    if (cov) {
+      const no = Promise.resolve(null)
+      const [items, kots, covers, caps] = await Promise.all([
+        cov.i ? onlyCovers(supabase.from('ms_items').select('*').eq('event_id', ev.id), cov.i).order('held_at') : no,
+        cov.k ? onlyCovers(supabase.from('kots').select(CAP_KOT).eq('event_id', ev.id).eq('kind', 'order'), cov.k) : no,
+        cov.c ? onlyCovers(supabase.from('ms_covers').select('*').eq('event_id', ev.id), cov.c) : no,
+        changed.has('p:staff') ? supabase.from('captains').select('*').eq('event_id', ev.id).eq('table_number', table).eq('is_active', true).order('created_at') : no,
+      ])
+      for (const r of [items, kots, covers, caps]) if (r?.error) throw r.error
+      return {
+        items: items ? putCovers(prev.items, cov.i, items.data) : prev.items, kots: kots ? putCovers(prev.kots, cov.k, kots.data) : prev.kots,
+        covers: covers ? putCovers(prev.covers, cov.c, covers.data) : prev.covers, captains: caps ? [...(caps.data || [])].sort(capOrder) : prev.captains,
+      }
+    }
     const [items, kots, covers, caps] = await Promise.all([
       supabase.from('ms_items').select('*').eq('event_id', ev.id).eq('table_number', table).order('held_at'),
-      supabase.from('kots').select('id,kot_no,kitchen_id,kitchen_name,cover_no,barker,stage,fired_at,ready_at,dispatched_at,served_at,status,kind,is_remake,print_status')
+      supabase.from('kots').select(CAP_KOT)
         .eq('event_id', ev.id).eq('table_number', table).eq('kind', 'order'),
       supabase.from('ms_covers').select('*').eq('event_id', ev.id).eq('table_number', table),
       supabase.from('captains').select('*').eq('event_id', ev.id).eq('table_number', table).eq('is_active', true).order('created_at'),
@@ -264,8 +316,19 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
     return { items: items.data || [], kots: kots.data || [], covers: covers.data || [], captains: capList }
   }, { eventId: ev.id, tables: ['ms_items', 'kots', 'ms_covers'], intervalMs: 3000, deps: [table],
     // only this table's changes wake the tablet
-    filter: table ? `table_number=eq.${table}` : null, match: row => row.event_id === ev.id })
-  const live = liveQ.data || { items: [], kots: [], covers: [], captains: [] }
+    filter: table ? `table_number=eq.${table}` : null, match: row => row.event_id === ev.id,
+    laptop: { keys: [`c:${ev.id}:${table || 0}:*`, 'p:staff'], gapMs: 60 } })
+  const loaded = liveQ.data || NOTHING
+  // a dish just picked up is in the kitchen already, whatever the list loaded before still says
+  const live = useMemo(() => (!justFired.size ? loaded : {
+    ...loaded, items: loaded.items.map(i => (i.state === 'held' && justFired.has(i.id) ? { ...i, state: 'fired', fired_at: justFired.get(i.id) } : i)),
+  }), [loaded, justFired])
+  useEffect(() => {
+    if (!justFired.size) return
+    const st = new Map(loaded.items.map(i => [i.id, i.state]))
+    const left = [...justFired].filter(([id, at]) => (st.get(id) || 'held') === 'held' && serverNow() - new Date(at).getTime() < 30000)
+    if (left.length !== justFired.size) setJustFired(new Map(left))
+  }, [loaded, justFired])
 
   const kotById = useMemo(() => Object.fromEntries(live.kots.map(k => [k.id, k])), [live.kots])
   const kitchenById = useMemo(() => Object.fromEntries((menu?.kitchens || []).map(k => [k.id, k])), [menu])
@@ -314,56 +377,78 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
   const seatedMine = myCovers.filter(c => seated.has(c)).length
 
   // ----------------------------------------------------------- saving (no Save button)
-  const flushing = useRef(false)
-  const inflight = useRef(null)   // the outbox line being sent right now
-  async function flush() {
-    if (flushing.current || !table) return
-    flushing.current = true
-    try {
-      for (;;) {
-        const o = outRef.current.find(x => !x.ids)
-        if (!o) break
-        inflight.current = o.ref
-        try {
-          const r = await rpc('ms_hold', {
-            p_event_id: ev.id, p_table_number: table, p_cover_no: o.cover, p_captain_id: captain.id, p_client_ref: o.ref,
-            p_items: [{ menu_item_id: o.menu_item_id, qty: 1, note: o.note || null, allergy: o.allergy || null, vip_guest_id: o.vip_guest_id || null }],
-          })
-          const ids = r?.ids || []
-          // removed again while it was being saved: take it off at once
-          if (outRef.current.find(x => x.ref === o.ref)?.cancel && ids.length) {
-            await supabase.from('ms_items').update({ state: 'cancelled', cancelled_at: new Date().toISOString() }).in('id', ids).eq('state', 'held')
-          }
-          const done = { ids: ids.length ? ids : ['none'], err: null, sentAt: Date.now() }
-          setOutbox(list => list.map(x => (x.ref === o.ref ? { ...x, ...done } : x)))
-          outRef.current = outRef.current.map(x => (x.ref === o.ref ? { ...x, ...done } : x))
-          // first dish of a cover: the cover is seated (and the automatic first course fires)
-          if (!seatedRef.current.has(o.cover)) {
-            seatedRef.current = new Set([...seatedRef.current, o.cover])
-            const s = await rpc('ms_seat', { p_event_id: ev.id, p_table_number: table, p_covers: [o.cover], p_captain_id: captain.id, p_seated: true, p_per_item: true }).catch(() => null)
-            if (s?.first_course?.kots?.length) setToast({ text: `${coverLabel(o.cover)} seated · ${firstCourse} picked up` })
-          }
-          liveQ.reload()
-        } catch (e) {
-          setOutbox(list => list.map(x => (x.ref === o.ref ? { ...x, err: errText(e) } : x)))
-          outRef.current = outRef.current.map(x => (x.ref === o.ref ? { ...x, err: errText(e) } : x))
-          break   // tried again in a few seconds
-        }
-      }
-    } finally { flushing.current = false; inflight.current = null }
+  const sending = useRef(new Set())     // outbox lines being sent right now
+  function flush(now = false) {
+    for (const o of outRef.current) {
+      if (sending.current.size >= SENDING_MAX) break
+      if (o.ids || sending.current.has(o.ref) || (!now && o.nextAt > Date.now())) continue
+      sendDish(o)
+    }
   }
-  // send anything waiting now, and every 4 seconds while something waits
-  useEffect(() => { if (outbox.some(o => !o.ids)) flush() }, [outbox, table]) // eslint-disable-line react-hooks/exhaustive-deps
+  const takeOff = ids => supabase.from('ms_items').update({ state: 'cancelled', cancelled_at: new Date().toISOString() }).in('id', ids).eq('state', 'held')
+  async function sendDish(o) {
+    sending.current.add(o.ref)
+    const t = o.table || table
+    // the note as the server first got it: an answer that was lost may still have been saved
+    const noteOf = x => JSON.stringify([x?.note || '', x?.allergy || ''])
+    let onServer = o.sent || noteOf(o)
+    if (!o.sent) setOutbox(list => list.map(x => (x.ref === o.ref ? { ...x, sent: onServer } : x)))
+    const cur = () => outRef.current.find(x => x.ref === o.ref)
+    try {
+      const r = await rpc('ms_hold', {
+        p_event_id: ev.id, p_table_number: t, p_cover_no: o.cover, p_captain_id: captain.id, p_client_ref: o.ref,
+        p_items: [{ menu_item_id: o.menu_item_id, qty: 1, note: o.note || null, allergy: o.allergy || null, vip_guest_id: o.vip_guest_id || null }],
+      }, 6000)
+      const ids = r?.ids || []
+      // what the captain did with it while it was being saved
+      while (ids.length && cur() && !cur().cancel && noteOf(cur()) !== onServer) {
+        const c = cur(), v = noteOf(c)
+        for (const id of ids) await rpc('ms_item_note', { p_item_id: id, p_note: c.note || '', p_allergy: c.allergy || '' }, 6000)
+        onServer = v
+      }
+      if (cur()?.cancel) {
+        if (ids.length) { const { error } = await takeOff(ids); if (error) throw error }
+        setOutbox(list => list.filter(x => x.ref !== o.ref))
+      } else {
+        const fire = cur()?.fire
+        setOutbox(list => list.map(x => (x.ref === o.ref ? { ...x, ids: ids.length ? ids : ['none'], err: null, sentAt: Date.now() } : x)))
+        if (fire && ids.length) fireIds(ids, fire, o.ref + '-f')
+        seatFirst(o.cover, t)
+      }
+      liveQ.reload()
+    } catch (e) {
+      // kept, and sent again: at once when the network is back
+      setOutbox(list => list.map(x => (x.ref === o.ref ? { ...x, err: errText(e), nextAt: Date.now() + (isAgainErr(e) ? SEND_AGAIN_MS : 4000) } : x)))
+    } finally {
+      sending.current.delete(o.ref)
+      if (outRef.current.some(x => !x.ids && !x.err)) flush()
+    }
+  }
+  // first dish of a cover: the cover is seated (and the automatic first course fires)
+  async function seatFirst(c, t) {
+    if (seatedRef.current.has(c)) return
+    seatedRef.current = new Set([...seatedRef.current, c])
+    const s = await rpc('ms_seat', { p_event_id: ev.id, p_table_number: t, p_covers: [c], p_captain_id: captain.id, p_seated: true, p_per_item: true }).catch(() => null)
+    if (s?.first_course?.kots?.length) setToast({ text: `${coverLabel(c)} seated · ${firstCourse} picked up` })
+    liveQ.reload()
+  }
+  // anything waiting goes out: when the table opens, every second while something waits, and at
+  // once when the laptop answers again
+  const sendRef = useRef(() => {})
+  sendRef.current = now => { flush(now); sendFires(now) }
   useEffect(() => {
-    const t = setInterval(() => { if (outRef.current.some(o => !o.ids)) flush() }, 4000)
-    return () => clearInterval(t)
-  }, [table]) // eslint-disable-line react-hooks/exhaustive-deps
+    sendRef.current(true)
+    const t = setInterval(() => sendRef.current(false), 1000)
+    const off = onLink(up => { if (up) sendRef.current(true) })
+    const back = () => sendRef.current(true)
+    window.addEventListener('online', back)
+    return () => { clearInterval(t); off(); window.removeEventListener('online', back) }
+  }, [table])
   // a saved line goes from the outbox once the server's copy has arrived (or after a minute)
   useEffect(() => {
-    if (!outbox.some(o => o.ids)) return
-    const keep = outbox.filter(o => !o.ids || (!o.ids.some(id => liveIds.has(id)) && o.ids[0] !== 'none' && now - (o.sentAt || 0) < 60000))
-    if (keep.length !== outbox.length) setOutbox(keep)
-  }, [liveIds, outbox, now])
+    const over = o => o.ids && (o.ids.some(id => liveIds.has(id)) || o.ids[0] === 'none' || Date.now() - (o.sentAt || 0) > 60000)
+    if (outbox.some(over)) setOutbox(list => list.filter(o => !over(o)))
+  }, [liveIds, outbox, now]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // A note opened on a dish still being saved follows the dish once the server has it
   useEffect(() => {
@@ -380,25 +465,24 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
     if (!tapOk(d.id)) return
     const vip = vipOf(cover)
     const pref = vip && (vip.dishes || []).find(x => x.menu_item_id === d.id)
-    setOutbox(list => [...list, { ref: newRef(), cover, menu_item_id: d.id, note: pref?.note || '', allergy: pref?.allergy || '', vip_guest_id: vip && pref ? vip.id : null, at: Date.now() }])
+    setOutbox(list => [...list, { ref: newRef(), table, cover, menu_item_id: d.id, note: pref?.note || '', allergy: pref?.allergy || '', vip_guest_id: vip && pref ? vip.id : null, at: Date.now() }])
+    flush()
+  }
+  // ✕ on a line of the order that is still being saved
+  async function minusLine(o) {
+    // sent already, saved or not: settled with the server first (saved once, then taken off)
+    if (!o.ids && o.sent) { setOutbox(list => list.map(x => (x.ref === o.ref ? { ...x, cancel: true, nextAt: 0 } : x))); flush(); return }
+    setOutbox(list => list.filter(x => x.ref !== o.ref))
+    if (o.ids) { await takeOff(o.ids); liveQ.reload() }
   }
   // − on a dish: the last one of it not fired yet comes off
   async function minusDish(d) {
     if (!tapOk(d.id)) return
-    const out = [...pendingOf(cover)].reverse().find(o => o.menu_item_id === d.id && !o.cancel)
-    if (out) {
-      // being sent this very moment: taken off as soon as the server has it
-      if (!out.ids && inflight.current === out.ref) { setOutbox(list => list.map(x => (x.ref === out.ref ? { ...x, cancel: true } : x))); outRef.current = outRef.current.map(x => (x.ref === out.ref ? { ...x, cancel: true } : x)); return }
-      if (!out.ids) { setOutbox(list => list.filter(x => x.ref !== out.ref)); outRef.current = outRef.current.filter(x => x.ref !== out.ref); return }
-      setOutbox(list => list.filter(x => x.ref !== out.ref))
-      await supabase.from('ms_items').update({ state: 'cancelled', cancelled_at: new Date().toISOString() }).in('id', out.ids).eq('state', 'held')
-      liveQ.reload(); return
-    }
-    const held = [...itemsOf(cover)].reverse().find(i => i.state === 'held' && i.menu_item_id === d.id)
+    const out = [...pendingOf(cover)].reverse().find(o => o.menu_item_id === d.id && !onItsWay(o))
+    if (out) { await minusLine(out); return }
+    const held = [...itemsOf(cover)].reverse().find(i => i.state === 'held' && i.menu_item_id === d.id && !firing.has(i.id))
     if (held) await removeHeld(held, true)
   }
-  const unfiredCount = id => itemsOf(cover).filter(i => i.state === 'held' && i.menu_item_id === id).length
-    + pendingOf(cover).filter(o => o.menu_item_id === id && !o.cancel).length
 
   async function seat(c, on = true) {
     setBusy(true)
@@ -424,24 +508,48 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
   }
 
   // Fire: each dish goes to its kitchen as a KOT of its own
-  // Each Fire stands alone: the captain can tap Fire on the next dish while the first is
-  // still on its way, and a weak network gets a few more tries (the same reference, so a
-  // repeat never makes a second KOT)
-  const [firing, setFiring] = useState(() => new Set())
-  const firingRef = useRef(firing); firingRef.current = firing
-  async function fireIds(allIds, label) {
-    const ids = allIds.filter(id => !firingRef.current.has(id))
+  // Each Pick up stands alone: the captain can tap the next dish while the first is still on its
+  // way. A weak network never loses one: it stays on the tablet and is sent again, with the same
+  // reference, until the server has it (or refuses it).
+  const firingNow = useRef(new Set())
+  const firing = useMemo(() => new Map(fires.flatMap(f => f.ids.map(id => [id, f]))), [fires])
+  // an outbox line already picked up
+  const onItsWay = o => !!o.fire || (o.ids || []).some(id => firing.has(id) || justFired.has(id))
+  function fireIds(allIds, label, ref = newRef()) {
+    const taken = new Set(firesRef.current.flatMap(f => f.ids))
+    const ids = allIds.filter(id => !taken.has(id) && !justFired.has(id))
     if (!ids.length) return
-    firingRef.current = new Set([...firingRef.current, ...ids])
-    setFiring(f => new Set([...f, ...ids]))
+    setFires(list => [...list, { ref, ids, label, table, at: Date.now() }])
+    setSel(new Set())
+    sendFires()
+  }
+  function sendFires(now = false) {
+    for (const f of firesRef.current) if (!firingNow.current.has(f.ref) && (now || !(f.nextAt > Date.now()))) sendFire(f)
+  }
+  async function sendFire(f) {
+    firingNow.current.add(f.ref)
     try {
-      const r = await rpcRetry('ms_fire', { p_event_id: ev.id, p_table_number: table, p_item_ids: ids, p_captain_id: captain.id, p_client_ref: newRef(), p_per_item: true })
-      const k = r?.kots || []
-      setToast({ text: `${label || 'Picked up'} · ${k.map(x => `${x.kot_no} (${x.kitchen})`).join(', ')}` })
-      setSel(new Set())
-      await liveQ.reload()
-    } catch (e) { setToast({ text: errText(e), err: true }); liveQ.reload() }
-    setFiring(f => { const n = new Set(f); ids.forEach(id => n.delete(id)); return n })
+      const r = await rpc('ms_fire', { p_event_id: ev.id, p_table_number: f.table || table, p_item_ids: f.ids, p_captain_id: captain.id, p_client_ref: f.ref, p_per_item: true }, 6000)
+      const at = new Date(serverNow()).toISOString()
+      setJustFired(m => { const n = new Map(m); f.ids.forEach(id => n.set(id, at)); return n })
+      setFires(list => list.filter(x => x.ref !== f.ref))
+      setToast({ text: `${f.label || 'Picked up'} · ${(r?.kots || []).map(x => `${x.kot_no} (${x.kitchen})`).join(', ')}` })
+      liveQ.reload()
+    } catch (e) {
+      if (isAgainErr(e)) {
+        if (!f.err) setToast({ text: 'Weak Wi-Fi: not in the kitchen yet. It is sent again by itself.', err: true })
+        setFires(list => list.map(x => (x.ref === f.ref ? { ...x, err: errText(e), nextAt: Date.now() + SEND_AGAIN_MS } : x)))
+      } else {
+        setFires(list => list.filter(x => x.ref !== f.ref))
+        setToast({ text: errText(e), err: true }); liveQ.reload()
+      }
+    } finally { firingNow.current.delete(f.ref) }
+  }
+  // Pick up on a line of the order that is still being saved: it goes right after
+  function fireLine(o, label) {
+    if (o.ids && o.ids[0] !== 'none') { fireIds(o.ids, label, o.ref + '-f'); return }
+    setOutbox(list => list.map(x => (x.ref === o.ref ? { ...x, fire: label, fireAt: Date.now() } : x)))
+    flush(true)
   }
 
   async function cancelItems(ids, what) {
@@ -524,7 +632,11 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
   async function newGuest(c) {
     setBusy(true)
     try {
-      setOutbox(list => list.filter(o => o.cover !== c || o.ids))
+      // dishes not saved yet go too; one being sent this moment is taken off as soon as it is saved
+      setOutbox(list => list.filter(o => o.cover !== c || o.ids || o.sent)
+        .map(o => (o.cover === c && !o.ids ? { ...o, cancel: true, fire: null } : o)))
+      const gone = new Set(live.items.filter(i => i.cover_no === c).map(i => i.id))
+      setFires(list => list.filter(f => firingNow.current.has(f.ref) || !f.ids.every(id => gone.has(id))))
       const r = await rpc('ms_cover_reset', { p_event_id: ev.id, p_table_number: table, p_cover_no: c })
       setToast({ text: `${coverLabel(c)} ready for a new guest${r?.cancelled ? ` · ${r.cancelled} dish${r.cancelled === 1 ? '' : 'es'} not picked up removed` : ''}${r?.voided ? ` · ${r.voided} dish${r.voided === 1 ? '' : 'es'} in the kitchen voided` : ''}` })
       liveQ.reload()
@@ -636,14 +748,18 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
       groupsShown.push({ key: c, title: c, sub: `${list.length} ${list.length === 1 ? 'dish' : 'dishes'}${activeCuisine === ALL ? ` · ${czNames}` : ''}`, list, subs })
     }
   }
+  const cvItems = itemsOf(cover), cvPend = pendingOf(cover)
+  const unfired = {}, sentDish = new Set()
+  for (const i of cvItems) { if (i.state === 'held') unfired[i.menu_item_id] = (unfired[i.menu_item_id] || 0) + 1; else if (i.state === 'fired') sentDish.add(i.menu_item_id) }
+  for (const o of cvPend) { if (onItsWay(o)) sentDish.add(o.menu_item_id); else unfired[o.menu_item_id] = (unfired[o.menu_item_id] || 0) + 1 }
   const czTag = id => <span className={'cz z' + (cuisineRank(id) % 6)}>{catName(id)}</span>
 
   // One tile per dish (3 to a row on the captain tablet, no photo): cuisine on top, the name
   // on up to three lines, one line of description and one button: + adds it to the cover,
   // then the same button is − and takes it off again (no quantity)
   const dishCard = (d, k = '') => {
-    const n = unfiredCount(d.id)
-    const sent = itemsOf(cover).some(i => i.menu_item_id === d.id && i.state === 'fired')
+    const n = unfired[d.id] || 0
+    const sent = sentDish.has(d.id)
     const off = d.is_available === false
     // on a VIP's own menu the dish reads as in their menu booklet
     const desc = vipEntry[d.id]?.desc || d.description
@@ -669,8 +785,8 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
   // ----------------------------------------------------------- Take order: the cover's order
   const hideMs = servedHideMinutes(evLive) * 60000
   const showingDelivered = showDelivered > now
-  const coverItems = itemsOf(cover)
-  const pend = pendingOf(cover)
+  const coverItems = cvItems
+  const pend = cvPend
   const delivered = coverItems.filter(i => statusOf(i).cls === 'sv')
   const hiddenDelivered = delivered.filter(i => { const t = deliveredAt(i, kotById[i.kot_id]); return t && now - t > hideMs })
   const visibleItems = showingDelivered ? coverItems : coverItems.filter(i => !hiddenDelivered.includes(i))
@@ -681,10 +797,10 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
   // One plain list (no course headings): in course order, then in the order they were taken
   const lineAt = l => new Date(l.kind === 'out' ? l.o.at : l.i.held_at || 0).getTime() || 0
   const orderedLines = [...lines].sort((a, b) => courseRank(courses, a.course) - courseRank(courses, b.course) || lineAt(a) - lineAt(b))
-  const nHeld = coverItems.filter(i => i.state === 'held').length + pend.filter(o => !o.cancel).length
-  const nKitchen = coverItems.filter(i => i.state === 'fired').length - delivered.length
+  const nHeld = coverItems.filter(i => i.state === 'held').length + pend.filter(o => !onItsWay(o)).length
+  const nKitchen = coverItems.filter(i => i.state === 'fired').length - delivered.length + pend.filter(onItsWay).length
   const nLate = coverItems.filter(i => i.state === 'fired' && statusOf(i).late).length
-  const unsaved = outbox.filter(o => !o.ids && o.err).length
+  const unsaved = outbox.filter(o => !o.ids && o.err && !o.cancel).length + fires.filter(f => f.err).length
   const summary = [nHeld && <span key="h" className="s-h">{nHeld} to pick up</span>,
     nKitchen > 0 && <span key="k" className="s-k">{nKitchen} in kitchen{nLate ? ` (${nLate} late)` : ''}</span>,
     delivered.length > 0 && <span key="s" className="s-s">{delivered.length} delivered</span>].filter(Boolean)
@@ -696,16 +812,23 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
     if (l.kind === 'out') {
       const o = l.o
       const nk = 'out:' + o.ref
+      const way = onItsWay(o)
+      const f = (o.ids || []).map(id => firing.get(id)).find(Boolean)
+      const done = (o.ids || []).some(id => justFired.has(id))
+      const bad = !o.ids ? o.err : f?.err
+      const go = () => fireLine(o, `${l.dish.name} picked up for ${coverLabel(o.cover)}`)
       return (
         <div className="oln" key={'o' + o.ref}>
-        <div className="oit dr">
+        <div className={'oit' + (o.ids ? '' : ' dr')}>
           <Veg veg={l.dish.is_veg} />
           <div className="nmw"><span className="nm">{l.dish.name}</span>{czTag(l.dish.category_id)}{l.course && <span className="ocrs">{l.course}</span>}
-            <span className={'chip ' + (o.err ? 'lt' : 'hd')} title={o.err || ''}>{o.err ? 'Not saved · retrying' : 'Saving…'}</span><NoteTags note={o.note} allergy={o.allergy} /></div>
-          <button className={'nbtn' + (noteOpen === 'out:' + o.ref ? ' act' : '')} onClick={() => toggleNote('out:' + o.ref)}>{o.note || o.allergy ? 'Note' : '+ Note'}</button>
-          <button className="x" onClick={() => minusDish(l.dish)} title="Take this dish off">✕</button>
+            {bad ? <span className="chip lt" title={bad}>{way ? 'Not sent · retrying' : 'Not saved · retrying'}</span> : done ? <span className="chip fi">In kitchen 0:00</span> : null}
+            <NoteTags note={o.note} allergy={o.allergy} /></div>
+          {!done && <button className={'nbtn' + (noteOpen === 'out:' + o.ref ? ' act' : '')} disabled={way} onClick={() => toggleNote('out:' + o.ref)}>{o.note || o.allergy ? 'Note' : '+ Note'}</button>}
+          {!done && <button className="firei" disabled={way} onClick={go}>{way ? 'Sending…' : 'Pick up'}</button>}
+          {!done && <button className="x" disabled={way} onClick={() => minusLine(o)} title="Take this dish off">✕</button>}
         </div>
-        {noteOpen === nk && <NoteEditor key={nk} note={o.note} allergy={o.allergy} quick={quickNotesFor(l.dish.name)} onSave={(n, a) => saveNote({ kind: 'out', ref: o.ref }, n, a)} onClose={() => { setNoteOpen(null); recheckTyping() }} onField={recheckTyping} />}
+        {noteOpen === nk && !way && <NoteEditor key={nk} note={o.note} allergy={o.allergy} quick={quickNotesFor(l.dish.name)} onSave={(n, a) => saveNote({ kind: 'out', ref: o.ref }, n, a)} onClose={() => { setNoteOpen(null); recheckTyping() }} onField={recheckTyping} />}
         </div>
       )
     }
@@ -717,12 +840,14 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
       <div className="oit">
         <Veg veg={i.veg} />
         <div className="nmw"><span className="nm">{i.qty > 1 ? `${i.qty} × ` : ''}{i.name}</span>{l.dish ? czTag(l.dish.category_id) : null}{l.course && <span className="ocrs">{l.course}</span>}{i.vip_guest_id && <span className="vtag">★</span>}
-          {i.state !== 'held' && <span className={'chip ' + st.cls}>{st.label}</span>}<NoteTags note={i.note} allergy={i.allergy} /></div>
+          {i.state !== 'held' && <span className={'chip ' + st.cls}>{st.label}</span>}
+          {i.state === 'held' && firing.get(i.id)?.err && <span className="chip lt" title={firing.get(i.id).err}>Not sent · retrying</span>}
+          <NoteTags note={i.note} allergy={i.allergy} /></div>
         {i.state === 'held' ? (
           <>
-            <button className={'nbtn' + (noteOpen === 'item:' + i.id ? ' act' : '')} onClick={() => toggleNote('item:' + i.id)}>{i.note || i.allergy ? 'Note' : '+ Note'}</button>
+            <button className={'nbtn' + (noteOpen === 'item:' + i.id ? ' act' : '')} disabled={firing.has(i.id)} onClick={() => toggleNote('item:' + i.id)}>{i.note || i.allergy ? 'Note' : '+ Note'}</button>
             <button className="firei" disabled={firing.has(i.id)} onClick={() => fireIds([i.id], `${i.name} picked up for ${coverLabel(i.cover_no)}`)}>{firing.has(i.id) ? 'Sending…' : 'Pick up'}</button>
-            <button className="x" disabled={busy} onClick={() => removeHeld(i)} title="Remove this dish">✕</button>
+            <button className="x" disabled={busy || firing.has(i.id)} onClick={() => removeHeld(i)} title="Remove this dish">✕</button>
           </>
         ) : (
           canCancelFired(i) && <CancelFired disabled={busy} onCancel={() => cancelItems([i.id], i.name)} />
@@ -814,7 +939,7 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
                 {hiddenDelivered.length > 0 && (showingDelivered
                   ? <button className="shw" onClick={() => setShowDelivered(0)}>Hide delivered</button>
                   : <button className="shw" onClick={() => setShowDelivered(Date.now() + SHOW_DELIVERED_MS)}>Show delivered ({hiddenDelivered.length})</button>)}
-                {unsaved > 0 && <span className="s-u">{unsaved} not saved · retrying</span>}
+                {unsaved > 0 && <span className="s-u">{unsaved} not sent · retrying</span>}
               </div>
               {noteOpen === 'guest:' + cover && (
                 <NoteEditor key={'guest:' + cover} note={cr?.guest_note} allergy={cr?.guest_allergy}
@@ -1013,7 +1138,7 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
         <Sheet onClose={() => setSheet(null)} title={capLabel} text={`${ev.name} · Table T${table}`}>
           <button className="btn btn-ghost" onClick={() => { setSheet(null); setPickTable(true) }}>Change table</button>
           <button className="btn btn-ghost" onClick={() => { setSheet(null); onSwitchCaptain && onSwitchCaptain() }}>Switch captain</button>
-          <button className="btn btn-ghost" onClick={() => { setSheet(null); liveQ.reload(); menuQ.reload() }}>Refresh</button>
+          <button className="btn btn-ghost" onClick={() => { setSheet(null); liveQ.refresh(); menuQ.refresh() }}>Refresh</button>
         </Sheet>
       )}
       <Toast toast={toast} onClose={() => setToast(null)} />

@@ -20,6 +20,8 @@
    A laptop server older than v2.20 has no parts: then the screen reloads
    every cloudMs, as before.                                              */
 
+import { liveCounters } from './laptopLive'
+
 const local = typeof window !== 'undefined' ? window.__SS_LOCAL__ : null
 
 export function watchChanges(onChange, { cloudMs = 4000, everyMs = 2000, safetyMs = 15000, hiddenCloudMs = null, hiddenEveryMs = 6000, part = null } = {}) {
@@ -51,12 +53,16 @@ export function watchChanges(onChange, { cloudMs = 4000, everyMs = 2000, safetyM
       run()
     } else {
       try {
-        const ctl = new AbortController()
-        const to = setTimeout(() => ctl.abort(), 4000)
-        const r = await fetch('/__ss/rev', { cache: 'no-store', signal: ctl.signal })
-        clearTimeout(to)
-        let j = null
-        if (r.ok) { try { j = await r.json() } catch { j = null } }
+        // a Maestro screen already knows the counters (lib/laptopLive): nothing to ask
+        let j = liveCounters(part)
+        let r = { ok: true, status: 200 }
+        if (!j) {
+          const ctl = new AbortController()
+          const to = setTimeout(() => ctl.abort(), 4000)
+          r = await fetch('/__ss/rev', { cache: 'no-store', signal: ctl.signal })
+          clearTimeout(to)
+          if (r.ok) { try { j = await r.json() } catch { j = null } }
+        }
         // one part of the database: that part's own counter
         if (part && j && typeof j.rev === 'string') {
           const v = j.parts && j.parts[part]

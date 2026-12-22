@@ -16,6 +16,7 @@
    the other one stops by itself). A printing laptop silent for 90 seconds can be replaced without
    the PIN. A laptop that loses printing to another one switches itself off and says so. */
 import { supabase } from './supabase'
+import { laptopLive, onLive } from './laptopLive'
 import { eposBase, eposCommandXml, eposLinesXml, eposSend } from './eposPrint'
 
 const KEY = 'ss_print_station'
@@ -239,13 +240,14 @@ export function createStation({ eventId, onLog = () => {} }) {
   }
   // and new KOTs wake it at once
   let channel = null
-  try {
+  if (!laptopLive) try {
     channel = supabase.channel('print-station-' + eventId + '-' + Math.random().toString(36).slice(2, 7))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'kots', filter: 'event_id=eq.' + eventId }, p => {
         if (p.new && p.new.print_status === 'queued') round()
       })
       .subscribe()
   } catch { /* polling is enough */ }
+  const offLive = onLive(['q:' + eventId], () => { round() })   // on the event laptop
 
   stats.running = true
   stats.error = null
@@ -267,5 +269,6 @@ export function createStation({ eventId, onLog = () => {} }) {
     if (worker) worker.terminate()
     if (timer) clearInterval(timer)
     if (channel) supabase.removeChannel(channel)
+    offLive()
   }
 }
