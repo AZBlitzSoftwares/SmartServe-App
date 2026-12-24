@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { supabase } from '../../lib/supabase'
 import { printKotWindow, kotAsOrder } from '../../lib/kotSlip'
 import { StationLaptop } from './StationPrint'
+import NetPrinters from './NetPrinters'
 import { stationName, isUsb, prints, setCourse, setCat, menuUnits, printsFromOldSetup, tellStations, useStationDesks, usePrinterWindows, windowsMissing,
-  MAX_STATIONS, MAX_PRINTERS } from '../../lib/stations'
+  shareOut, virtualOn, virtualUrl, setVirtual, MAX_STATIONS, MAX_PRINTERS } from '../../lib/stations'
 
 /* Control > KOT printing > Operating stations (guest and captain events).
 
@@ -52,10 +53,12 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
     if (error) setMsg('Not saved: ' + error.message)
     await reload(); changed()
   }
-  async function insertPrinter(no, name, what = null) {
-    const n = Math.max(0, ...list.map(p => p.sort_order || 0)) + 1
+  async function insertPrinter(no, name, what = null, ip = null) {
+    const { data: cur } = await supabase.from('kitchens').select('sort_order,is_default').eq('event_id', ev.id)   // several are added in a row
+    const all = cur || list
+    const n = Math.max(0, ...all.map(p => p.sort_order || 0)) + 1
     const { error } = await supabase.from('kitchens').insert({ event_id: ev.id, name, prefix: 'P' + n, sort_order: n, is_active: true,
-      is_default: !list.some(p => p.is_default), station_no: no, prints: what })
+      is_default: !all.some(p => p.is_default), station_no: no, prints: what, ...(ip ? { printer_ip: ip, printer_port: 9100 } : {}) })
     if (error) setMsg('Not added: ' + error.message)
     return !error
   }
@@ -100,8 +103,25 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
     await reload(); changed()
   }
 
+  async function toggleVirtual() {
+    setBusy(true); setMsg('')
+    const r = await setVirtual(ev.id, !virtual)
+    setBusy(false)
+    if (r.error || !r.stations) { setMsg('Not saved: ' + (r.error || 'try again')); return }
+    onEventChange?.({ ...ev, stations: r.stations }); changed()
+  }
+  async function shareAll(mirror) {
+    if (list.some(p => p.prints != null && p.prints.length) && !window.confirm(mirror ? 'Tick everything on every printer?\n\nKOTs then go to the printers one by one.' : 'Share the courses out over the ' + cols.length + ' printers?\n\nThis replaces the ticks. You can change them after.')) return
+    const what = mirror ? cols.map(() => null) : shareOut(units, cols.length)
+    for (let i = 0; i < cols.length; i++) {
+      const { error } = await supabase.from('kitchens').update({ prints: what[i] }).eq('id', cols[i].p.id)
+      if (error) setMsg('Not saved: ' + error.message)
+    }
+    await reload(); changed()
+  }
+
   async function testPrint(p) {
-    const usb = isUsb(p)
+    const usb = isUsb(p) && !virtual
     const desk = desks.find(d => d.station === p.station_no)
     if (usb && (!desk || desk.mine) && !windows.some(w => w.kitchen === p.id && w.open)) {
       // this laptop's own printer
@@ -128,6 +148,7 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
     }
   }
 
+  const virtual = virtualOn(st)
   const box = { background:'#fff', borderRadius:14, padding:'14px 16px', marginBottom:12, boxShadow:'var(--shadow)' }
   const fld = { border:'1.5px solid var(--line)', borderRadius:9, padding:'7px 10px', fontSize:13.5, minWidth:0 }
   const chip = on => ({ border:'1.5px solid ' + (on ? 'var(--ink)' : 'var(--line)'), borderRadius:999, padding:'6px 14px', fontSize:13, fontWeight:800, cursor:'pointer',
@@ -155,6 +176,8 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
 
   const cols = st.list.flatMap(s => at(s.no).map(p => ({ s, p })))
   const several = cols.length > 1
+  // [{ course: 'Starters' }, { course: 'Mains', cat: 'Breads' }] -> "Starters, Breads"
+  const gets = l => { const n = l.map(x => x.cat || x.course || 'No course'); return n.slice(0, 5).join(', ') + (n.length > 5 ? ' + ' + (n.length - 5) + ' more' : '') }
   // who prints this item, in words
   function how(course, cat) {
     const all = cols.filter(({ p }) => prints(p.prints, course, cat))
@@ -200,8 +223,22 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
           <button onClick={turnOff} disabled={busy} data-testid="stations-off"
             style={{ border:'none', borderRadius:999, padding:'9px 18px', fontSize:13.5, fontWeight:800, cursor:'pointer', background:'#16A34A', color:'#fff' }}>ON · turn off</button>
         </div>
+        <div data-testid="virtual-box" style={{ display:'flex', alignItems:'center', gap:10, flexWrap:'wrap', marginTop:12, paddingTop:11, borderTop:'1px solid var(--line)' }}>
+          <button data-testid="virtual-toggle" onClick={toggleVirtual} disabled={busy}
+            style={{ border:'none', borderRadius:999, padding:'7px 14px', fontSize:12.5, fontWeight:800, cursor:'pointer', background: virtual ? '#D97706' : '#E2E8F0', color: virtual ? '#fff' : '#334155' }}>
+            Virtual printers {virtual ? 'ON · back to real' : 'OFF'}</button>
+          <span style={{ ...small, flex:1, minWidth:220, ...(virtual ? { color:'#92400E', fontWeight:700 } : {}) }}>{virtual
+            ? 'TEST: every KOT goes to the virtual printers. Nothing prints on paper.'
+            : 'To test without printers: every KOT shows on a screen, printer by printer, as it would print.'}</span>
+          {virtual && <a href={virtualUrl(ev.id)} target="_blank" rel="noreferrer" data-testid="virtual-open"
+            style={{ border:'1.5px solid #D97706', borderRadius:999, padding:'7px 14px', fontSize:12.5, fontWeight:800, color:'#92400E', textDecoration:'none', background:'#FFFBEB' }}>🖨 Open the virtual printers ↗</a>}
+        </div>
         {msg && <div style={{ marginTop:8, fontSize:12.5, color:'#B91C1C', fontWeight:700 }}>{msg}</div>}
       </div>
+
+      <NetPrinters eventId={ev.id} st={st} printers={list} desks={desks} windows={windows} savePrinter={savePrinter}
+        addPrinter={(no, n, ip) => insertPrinter(no, (st.list.length > 1 ? stationName(st, no) + ' printer ' : 'Printer ') + n, [], ip)}
+        onAdded={async () => { await reload(); changed() }} />
 
       <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(330px, 1fr))', gap:12, marginBottom:12 }}>
         {st.list.map(s => {
@@ -236,8 +273,8 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
                 const same = ip && list.some(x => x.id !== p.id && String(x.printer_ip || '').trim() === ip)
                 const fresh = p.printer_checked_at && now - new Date(p.printer_checked_at).getTime() < STALE_MS
                 const win = !network && windows.find(w => w.kitchen === p.id && w.open)
-                const tag = !network ? (win ? { t:'Own window ✓ ' + (win.printer || win.label || ''), c:'#15803D', b:'#DCFCE7' } : null) : !ip ? { t:'No address', c:'#92400E', b:'#FEF3C7' } : /^virtual/i.test(ip) ? { t:'Virtual', c:'#15803D', b:'#DCFCE7' }
-                  : !fresh ? { t:'Not checked (Print Hub off?)', c:'#475569', b:'#F1F5F9' } : ['online', 'paper_low'].includes(p.printer_status) ? { t:'Online', c:'#15803D', b:'#DCFCE7' }
+                const tag = virtual ? { t:'Virtual (test)', c:'#92400E', b:'#FEF3C7' } : !network ? (win ? { t:'Own window ✓ ' + (win.printer || win.label || ''), c:'#15803D', b:'#DCFCE7' } : null) : !ip ? { t:'No address', c:'#92400E', b:'#FEF3C7' } : /^virtual/i.test(ip) ? { t:'Virtual', c:'#15803D', b:'#DCFCE7' }
+                  : !fresh ? { t:'Not checked yet', c:'#475569', b:'#F1F5F9' } : ['online', 'paper_low'].includes(p.printer_status) ? { t:'Online', c:'#15803D', b:'#DCFCE7' }
                   : { t: p.printer_status === 'paper_out' ? 'Paper out' : 'Offline', c:'#B91C1C', b:'#FEE2E2' }
                 return (
                   <div key={p.id} data-printer={p.name} style={{ borderTop:'1px solid var(--line)', marginTop:10, paddingTop:10 }}>
@@ -256,12 +293,14 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
                         onBlur={e => { const v = e.target.value.trim(); if (v !== ip) savePrinter(p, { printer_ip: v || null, printer_port: 9100 }) }}
                         style={{ ...fld, width:160, borderColor: same ? '#DC2626' : 'var(--line)' }} />}
                       {tag && <span style={{ fontSize:11.5, fontWeight:800, color:tag.c, background:tag.b, borderRadius:999, padding:'3px 10px' }}>{tag.t}</span>}
-                      <button onClick={() => testPrint(p)} disabled={(network && !ip) || t?.phase === 'sending'}
+                      <button onClick={() => testPrint(p)} disabled={(network && !ip && !virtual) || t?.phase === 'sending'}
                         style={{ border:'1.5px solid var(--ink)', background:'#fff', borderRadius:9, padding:'6px 12px', fontSize:12.5, fontWeight:800, cursor:'pointer' }}>🖨 Test print</button>
                       {t && <span style={{ fontSize:12, fontWeight:700, color: t.phase === 'printed' ? '#15803D' : t.phase === 'failed' || t.phase === 'waiting' ? '#B91C1C' : '#475569' }}>
                         {t.phase === 'sending' ? 'Sending…' : t.phase === 'printed' ? 'Printed ✓' : t.phase === 'here' ? 'Sent to this laptop’s printer' : t.phase === 'failed' ? 'Failed: ' + t.error
-                          : t.usb ? 'No answer: is the desk open on this station’s laptop?' : 'No answer: is the Print Hub running?'}</span>}
+                          : t.usb ? 'No answer: is the desk open on this station’s laptop?' : 'No answer: does a laptop print the network printers? (see above)'}</span>}
                     </div>
+                    <div data-testid="gets" style={{ fontSize:12, marginTop:6, fontWeight:700, color: Array.isArray(p.prints) && !p.prints.length ? '#B45309' : 'var(--ink2)' }}>
+                      {p.prints == null ? 'Prints: everything' : !p.prints.length ? 'Nothing ticked yet: tick below what it prints' : 'Prints: ' + gets(p.prints)}</div>
                     {network && !ip && <div style={{ fontSize:12, color:'#92400E', fontWeight:700, marginTop:5 }}>Until it has an address, its KOTs print on the station’s laptop (USB).</div>}
                     {same && <div style={{ fontSize:12, color:'#B91C1C', fontWeight:700, marginTop:5 }}>Two printers have the same address.</div>}
                   </div>
@@ -291,6 +330,10 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
         <div style={{ display:'flex', alignItems:'baseline', gap:8, marginBottom:8, flexWrap:'wrap' }}>
           <span style={{ fontWeight:900, fontSize:15 }}>What prints where</span>
           <span style={small}>Tick a course, or open it (▸) and tick only some categories. The same item ticked at two places goes one by one.</span>
+          {cols.length > 1 && units.length > 0 && <span style={{ display:'flex', gap:6, marginLeft:'auto', flexWrap:'wrap' }}>
+            <button data-testid="share-out" onClick={() => shareAll(false)} style={{ ...chip(false), padding:'5px 12px', fontSize:12.5 }}>Share out the courses</button>
+            <button data-testid="mirror-all" onClick={() => shareAll(true)} style={{ ...chip(false), padding:'5px 12px', fontSize:12.5 }}>Everything on all, one by one</button>
+          </span>}
         </div>
         <div style={{ overflowX:'auto' }}>
           <table style={{ borderCollapse:'collapse', width:'100%' }}>

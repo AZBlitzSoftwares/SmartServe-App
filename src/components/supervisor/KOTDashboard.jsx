@@ -6,7 +6,8 @@ import { AutoAssignBadge } from './AutoAssign'
 import { watchChanges } from '../../lib/liveRev'
 import { splitLines, liveCount } from '../../lib/itemCancel'
 import { getDeviceId } from '../../lib/deviceId'
-import { useStations, useStationDesks, stationNoOf, stationName, pickedStation, savePickedStation, isUsb } from '../../lib/stations'
+import { useStations, useStationDesks, stationNoOf, stationName, pickedStation, savePickedStation, isUsb, isNet, virtualOn, virtualUrl, setVirtual } from '../../lib/stations'
+import { NetPrintLine } from './NetPrinters'
 import { StationLaptop } from './StationPrint'
 
 // A waiter who has had an order this long without delivering it shows DELAY
@@ -213,7 +214,7 @@ const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, st
   )
 })
 
-const BUILD_VERSION = 'v2.25.1 \u00B7 2026-12-24'
+const BUILD_VERSION = 'v2.26 \u00B7 2026-12-24'
 // this device's Live Orders tab (new / assigned)
 const LIVE_TAB_KEY = 'ss_live_tab'
 
@@ -977,6 +978,16 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
             {filteredKots.length ? 'Showing KOT ' + kotQ + ' (any status). Tap Delivered on it.' : 'No KOT with number ' + kotQ + '.'}</span>}
       </div>
 
+      {st && kotMode && virtualOn(st) && (
+        <div role="alert" data-testid="virtual-on" style={{ display:'flex', alignItems:'center', gap:10, flexWrap:'wrap', background:'#FEF3C7', border:'2px solid #D97706', borderRadius:12, padding:'9px 14px', marginBottom:10, fontSize:13.5, fontWeight:800, color:'#92400E' }}>
+          <span style={{ flex:1, minWidth:220 }}>TEST · Virtual printers are on: nothing prints on paper.</span>
+          <a href={virtualUrl(eventData.id)} target="_blank" rel="noreferrer" style={{ color:'#92400E', border:'1.5px solid #D97706', borderRadius:999, padding:'6px 13px', textDecoration:'none', background:'#fff', fontSize:12.5 }}>🖨 See the slips ↗</a>
+          <button data-testid="virtual-off" onClick={async () => { const r = await setVirtual(eventData.id, false); if (r.error) setActionErr(r.error) }}
+            style={{ border:'none', borderRadius:999, padding:'7px 14px', background:'#92400E', color:'#fff', fontWeight:800, fontSize:12.5, cursor:'pointer' }}>Back to real printers</button>
+        </div>
+      )}
+      {st && kotMode && !virtualOn(st) && printers.some(p => p.is_active !== false && p.station_no != null && isNet(p)) && <NetPrintLine eventId={eventData.id} compact />}
+
       {/* Operating stations: which one this screen shows, and which laptop prints its USB slips */}
       {st && kotMode && (st.list.length > 1 || usbHere.length > 0) && (
         <div data-testid="station-bar" style={{ display:'flex', alignItems:'center', gap:8, flexWrap:'wrap', background:'#fff', borderRadius:12, padding:'8px 12px', marginBottom:10, boxShadow:'var(--shadow)' }}>
@@ -1003,7 +1014,7 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
           {x.name}: {x.n} KOT{x.n === 1 ? ' is' : 's are'} not printed ({x.nos}).{' '}
           {x.usb ? (x.desk ? 'Its laptop (' + (x.desk.label || 'station laptop') + ') is not printing: open the desk there and check its printer, or print this station on another laptop.'
             : 'Choose the laptop that prints this station: open Live Orders on that laptop, tap ' + x.name + ', then “Print ' + x.name + ' on this laptop”.')
-            : 'Check the printer (power, paper, network) and that the Print Hub is running on the main laptop.'}
+            : 'Check the printer: power, paper, cable. When it answers again, these print by themselves.'}
         </div>
       ))}
 

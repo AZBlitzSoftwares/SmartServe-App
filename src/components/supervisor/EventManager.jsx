@@ -721,6 +721,8 @@ export default function EventManager({ onEventChange }) {
       // Operating stations: the event's printers and what each prints (kept by name, so they
       // fit the copied menu). Each laptop chooses its station again in the copy.
       if (stationsOn(ev.stations)) {
+        // the copy starts with its real printers, never with the virtual ones of a test
+        if (ev.stations.virtual) await supabase.from('events').update({ stations: { ...ev.stations, virtual: false } }).eq('id', nev.id)
         const { data: src } = await supabase.from('kitchens').select('*').eq('event_id', ev.id)
         const rows = (src || []).filter(p => p.station_no != null)
           .map(p => {

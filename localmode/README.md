@@ -157,11 +157,19 @@ Set in Control > KOT printing > Operating stations, best before Prepare Event.
   of the Station 1 laptop (`http://192.168.10.100:8080`, or the address typed there).
 - On each of them once: Live Orders > tap its station > "Print Station 2 on this laptop".
 - Printers at one station, in any mix:
-  - by network (LAN cable or Wi-Fi): give the address in Control; the Print Hub on Station 1's laptop prints them;
+  - by network (LAN cable or Wi-Fi): Control > KOT printing > Network printers > **Find printers** > add them. The desk
+    window on Station 1's laptop prints them all by itself (Epson printers); keep that desk open. Other makes: type
+    the address and use **4 Start Print Hub** instead (tap Stop at Network printers first; only one of the two prints);
   - by USB: the desk window prints on the first one. Each further one gets a small window of its own:
     **7 Second USB Printer** on Station 1's laptop, or "second USB printer" in SmartServe Station Desk on the others.
     In that window tap which KOT printer it is, then Test print. It may stay behind other windows.
     If it is closed, its KOTs come out on the desk window's printer after about 20 seconds.
+- A network switch: one cable from the switch to our router (the router gives the printers their addresses), then the
+  laptop and the printers into the switch. A switch without the router does not work. Reserve the printers' addresses
+  in the router so that they stay the same; if one changed, search again and add it again.
+- To test without printers: Virtual printers ON (same place) > Open the virtual printers. Every KOT shows there,
+  printer by printer, and nothing prints on paper. Switch back to real printers before the event; Live Orders shows a
+  yellow TEST line as long as they are on.
 - Chrome remembers the first printer a window printed on, even if the computer's default printer is changed later.
   To change the desk window's printer: 7 Second USB Printer, then D and the number (or "C" in SmartServe Station Desk).
 - A tablet can show a station and tap Delivered; it needs no printer.

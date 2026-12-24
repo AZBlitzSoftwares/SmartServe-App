@@ -16,7 +16,8 @@
 // Text typed on a tablet (a dish note) goes into the slip's HTML: shown as text, never as markup
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 
-export function printKotWindow(order, isHelp, eventName, opts = {}) {
+/* The slip as a page of its own (also what the virtual printers of a station show). */
+export function kotSlipHtml(order, isHelp, eventName) {
   eventName = eventName || 'Event'
   // only what is still coming: a dish cancelled in full keeps its line with quantity 0
   // (db/2026-12-01_item_cancel.sql); help lines may have no quantity at all
@@ -56,17 +57,7 @@ export function printKotWindow(order, isHelp, eventName, opts = {}) {
   const dateStr = d.toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})
   const timeStr = d.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',hour12:true})
 
-  // Epson TM-m30III — 58mm printable area, 4mm margins each side
-  const w = opts.win || window.open('','_blank','width=400,height=600')
-  // A blocked popup returns null, and the next line would throw with no
-  // sign to the supervisor - the waiter gets assigned and nothing prints.
-  if (!w) {
-    if (!opts.quiet) alert('The print window was blocked by the browser.\n\n' +
-      'Allow pop-ups for this site, then use Print KOT on the order card.\n\n' +
-      'Look for the blocked pop-up icon at the right of the address bar.')
-    return false
-  }
-  w.document.write(`<!DOCTYPE html>
+  return `<!DOCTYPE html>
 <html>
 <head>
 <meta charset="UTF-8">
@@ -335,7 +326,22 @@ ${waiterSmall
   ? `<div class="footer"><span>Janu's Smart Serve</span>${waiterSmall}</div>`
   : `<div class="footer footer-solo">-- Janu's Smart Serve --</div>`}
 </body>
-</html>`)
+</html>`
+}
+
+export function printKotWindow(order, isHelp, eventName, opts = {}) {
+  const html = kotSlipHtml(order, isHelp, eventName)
+  // Epson TM-m30III — 58mm printable area, 4mm margins each side
+  const w = opts.win || window.open('','_blank','width=400,height=600')
+  // A blocked popup returns null, and the next line would throw with no
+  // sign to the supervisor - the waiter gets assigned and nothing prints.
+  if (!w) {
+    if (!opts.quiet) alert('The print window was blocked by the browser.\n\n' +
+      'Allow pop-ups for this site, then use Print KOT on the order card.\n\n' +
+      'Look for the blocked pop-up icon at the right of the address bar.')
+    return false
+  }
+  w.document.write(html)
   w.document.close()
   if (!opts.win) w.focus()
   // Print as soon as the slip is laid out (it has no pictures or web fonts, so

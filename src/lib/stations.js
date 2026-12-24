@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import { supabase } from './supabase'
 import { getDeviceId } from './deviceId'
-import { stationLabel } from './printStation'
+import { stationLabel, stationStatus, setStation, stationEventId } from './printStation'
+import { stationsOn } from './stationsOn'
 
 /* Operating stations (db/2026-12-24_operating_stations.sql), guest and captain events.
 
-   events.stations   null = off, else { on, share: 'kot' | 'order',
+   events.stations   null = off, else { on, share: 'kot' | 'order', virtual (tests),
                        list: [{ no, name, auto, paused }] }
    kitchens          the KOT printers: station_no, printer_ip (none = the USB printer of
                      the station's laptop), prints (null = everything, else
@@ -19,7 +20,7 @@ import { stationLabel } from './printStation'
 export const MAX_STATIONS = 4
 export const MAX_PRINTERS = 4   // per station
 
-export const stationsOn = s => !!(s && s.on && Array.isArray(s.list) && s.list.length)
+export { stationsOn }
 export const isUsb = p => !String(p?.printer_ip || '').trim() && !String(p?.cloud_print_id || '').trim()
 const low = v => String(v ?? '').trim().toLowerCase()
 
@@ -73,6 +74,23 @@ function pack(units, has) {
 export const setCourse = (list, units, course, on) => pack(units, (c, k) => (low(c) === low(course) ? on : prints(list, c, k)))
 export const setCat = (list, units, course, cat, on) => pack(units, (c, k) => (low(c) === low(course) && low(k) === low(cat) ? on : prints(list, c, k)))
 
+/* "Share out the courses": every course (or, with fewer courses than printers, every category) on
+   one printer, in menu order, about the same number of categories each. */
+export function shareOut(units, n) {
+  const byCourse = units.length >= n
+  const atoms = byCourse ? units.map(u => ({ w: u.cats.length, has: c => low(c) === low(u.course) }))
+    : units.flatMap(u => u.cats.map(k => ({ w: 1, has: (c, x) => low(c) === low(u.course) && low(x) === low(k) })))
+  const groups = Array.from({ length: n }, () => [])
+  let left = atoms.reduce((s, a) => s + a.w, 0), i = 0
+  for (let j = 0; j < n; j++) {
+    const goal = left / (n - j)
+    let sum = 0
+    while (i < atoms.length && (j === n - 1 || (atoms.length - i > n - 1 - j && (!sum || sum + atoms[i].w / 2 <= goal)))) { groups[j].push(atoms[i]); sum += atoms[i].w; i++ }
+    left -= sum
+  }
+  return groups.map(g => pack(units, (c, k) => g.some(a => a.has(c, k))) || (n > 1 ? units.map(u => ({ course: u.course })) : null))
+}
+
 /* The printers an event already had (Control > KOT printing: a printer per course or
    category) become Station 1's printers and keep printing exactly the same things. */
 export function printsFromOldSetup(units, printers, cats, byCourse) {
@@ -120,6 +138,48 @@ export function useStations(eventData) {
     return () => { stop = true; clearTimeout(timer); window.removeEventListener(CHANGED, now) }
   }, [id, eventData?.maestro, eventData?.multi_kitchen])
   return stationsOn(st) ? st : null
+}
+
+/* ---- virtual printers (tests) ---------------------------------------------- */
+
+export const virtualOn = st => stationsOn(st) && st.virtual === true
+export const virtualUrl = eventId => '/printers?event=' + eventId
+export async function setVirtual(eventId, on) {
+  const { data, error } = await supabase.rpc('ss_virtual_printers', { p_event: eventId, p_on: on })
+  if (!error && data) tellStations(eventId, data)
+  return error ? { error: /ss_virtual_printers|PGRST202/.test(error.message + error.code) ? 'The database needs the update first: run 2026-12-24_operating_stations.sql in Supabase.' : error.message } : { stations: data }
+}
+
+/* ---- network printers: one laptop prints them all --------------------------- */
+
+export const isNet = p => !!String(p?.printer_ip || '').trim() && !/^virtual/i.test(String(p.printer_ip).trim())
+// The event laptop's own desk (http://localhost:8080): it prints the network printers by itself
+export const onServerLaptop = () => typeof window !== 'undefined' && !!window.__SS_LOCAL__ && /^(localhost|127\.0\.0\.1)$/.test(window.location.hostname)
+const NET_OFF = 'ss_net_print_off:'
+export const netPrintOffByHand = id => { try { return localStorage.getItem(NET_OFF + id) === '1' } catch { return false } }
+export function setNetPrint(eventId, on) {
+  try { if (on) localStorage.removeItem(NET_OFF + eventId); else localStorage.setItem(NET_OFF + eventId, '1') } catch { /* private mode */ }
+  setStation(eventId, on)
+}
+export const netPrintHere = eventId => stationEventId() === eventId
+
+/* Who prints the network printers: { here, by (another laptop's name), silent } */
+export function useNetPrinting(eventId, on) {
+  const [v, setV] = useState(null)
+  useEffect(() => {
+    if (!eventId || !on) return
+    let stop = false
+    const load = async () => {
+      const s = await stationStatus(eventId).catch(() => null)
+      if (stop || !s || s.error) return
+      const here = netPrintHere(eventId)
+      setV({ here, by: !here && s.station && s.active ? (s.label || s.station) : null, last: !here && s.station && !s.active ? (s.label || s.station) : null })
+    }
+    load()
+    const t = setInterval(load, 4000)
+    return () => { stop = true; clearInterval(t) }
+  }, [eventId, on])
+  return on ? v : null
 }
 
 /* ---- which station this screen shows (each device remembers it) ------------ */

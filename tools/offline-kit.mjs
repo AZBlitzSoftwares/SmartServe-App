@@ -214,7 +214,10 @@ ${mac
  - That window prints to ONE printer. A second USB printer on this laptop
    (Control > KOT printing > Operating stations): "7 Second USB Printer"
    opens a small window for it. Tap which KOT printer it is, Test print,
-   and keep that window open. Network printers: "4 Start Print Hub".
+   and keep that window open.
+ - Network printers at operating stations (guest and captain events): the
+   desk window on this laptop prints them by itself. Control > KOT printing >
+   Network printers > Find printers.
  - Network printers for several kitchens (Maestro, multi-kitchen): the
    Print Hub, not the desk window.
 

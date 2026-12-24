@@ -12,7 +12,9 @@
 --     print when the desk assigns the waiter, as today;
 --   * a printer with an address prints through the Print Hub; one without an
 --     address is the USB printer of the station's own laptop. A second (third) USB
---     printer on that laptop has a small browser window of its own (/printer).
+--     printer on that laptop has a small browser window of its own (/printer);
+--   * virtual printers (a switch per event, for tests): every KOT counts as printed
+--     at once and shows on the screen /printers, nothing comes out on paper.
 --
 -- Events that do not turn this on (events.stations is null) work exactly as
 -- before; Maestro and multi-kitchen events are not touched.
@@ -44,7 +46,7 @@ on conflict (tag, fn) do nothing;
 -- 1. Columns
 -- ---------------------------------------------------------------------
 -- events.stations: null = off. Else
---   {"on": true, "share": "kot" | "order",
+--   {"on": true, "share": "kot" | "order", "virtual": true (only while testing),
 --    "list": [{"no": 1, "name": "Station 1", "auto": false, "paused": false}, ...]}
 --   share kot:   items on several stations go KOT by KOT;
 --         order: all KOTs of one order go to the same station, the next order to the next
@@ -122,12 +124,21 @@ returns uuid[] language sql stable security definer set search_path = public as 
      and ss_prints(k.prints, p_course, p_cat)
 $$;
 
--- A printer with an address prints through the Print Hub; one without is a laptop's USB printer
+-- Virtual printers on (tests): nothing prints on paper
+create or replace function ss_stations_virtual(p_cfg jsonb)
+returns boolean language sql immutable as $$
+  select coalesce(ss_stations_on(p_cfg) and (p_cfg->>'virtual') = 'true', false)
+$$;
+
+-- A printer with an address is printed by the network printing of the event (the desk laptop or a
+-- Print Hub); one without is a laptop's USB printer. While testing every printer is a virtual one.
 create or replace function ss_has_address(p_kitchen uuid)
 returns boolean language sql stable security definer set search_path = public as $$
   select coalesce((select nullif(btrim(coalesce(kt.printer_ip, '')), '') is not null
                        or nullif(btrim(coalesce(kt.cloud_print_id, '')), '') is not null
-                     from kitchens kt where kt.id = p_kitchen and kt.is_active), false)
+                       or (kt.station_no is not null and ss_stations_virtual(e.stations))
+                     from kitchens kt join events e on e.id = kt.event_id
+                    where kt.id = p_kitchen and kt.is_active), false)
 $$;
 
 -- Which browser prints a USB printer's slips: the printer's own window while it is open
@@ -631,6 +642,42 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------
+-- 7c. Virtual printers (tests, training): like Maestro's, for all printers of the event at once
+-- ---------------------------------------------------------------------
+create or replace function kots_station_virtual() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.kitchen_id is null or new.print_status not in ('queued', 'failed', 'station') then return new; end if;
+  if tg_op = 'UPDATE' and new.print_status is not distinct from old.print_status then return new; end if;
+  if not exists (select 1 from events e where e.id = new.event_id and ss_stations_virtual(e.stations)) then return new; end if;
+  new.print_status := 'printed';
+  new.printed_at := now();
+  new.print_claimed_by := 'virtual';
+  new.print_claimed_at := now();
+  new.last_error := null;
+  return new;
+end $$;
+drop trigger if exists kots_station_virtual on kots;
+create trigger kots_station_virtual before insert or update of print_status on kots
+  for each row execute function kots_station_virtual();
+
+-- Switch the event to virtual printers and back. On: what was still waiting to print comes out there too.
+create or replace function ss_virtual_printers(p_event uuid, p_on boolean)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v jsonb;
+begin
+  update events set stations = case when p_on then stations || '{"virtual": true}'::jsonb else stations - 'virtual' end
+   where id = p_event and ss_stations_on(stations)
+  returning stations into v;
+  if v is null then return null; end if;
+  if p_on then
+    update kots set print_status = 'printed', printed_at = now(), print_claimed_by = 'virtual', print_claimed_at = now(), last_error = null
+     where event_id = p_event and kitchen_id is not null and status = 'open' and print_status in ('queued', 'failed', 'station');
+  end if;
+  return v;
+end $$;
+
+-- ---------------------------------------------------------------------
 -- 8. Cancel some dishes: the same functions as 2026-12-01_item_cancel.sql; a KOT that
 --    printed by itself counts as "a waiter has it" (captains ask the desk; guests can still cancel)
 -- ---------------------------------------------------------------------
@@ -862,6 +909,8 @@ grant execute on function ss_station_take(uuid, int, text, text, text)        to
 grant execute on function ss_station_release(uuid, int, text)                 to anon, authenticated;
 grant execute on function ss_station_claim(uuid, text, int)                   to anon, authenticated;
 grant execute on function ss_station_unclaim(uuid, text, uuid[])              to anon, authenticated;
+grant execute on function ss_stations_virtual(jsonb)                          to anon, authenticated;
+grant execute on function ss_virtual_printers(uuid, boolean)                  to anon, authenticated;
 grant execute on function ss_printer_windows(uuid)                            to anon, authenticated;
 grant execute on function ss_printer_take(uuid, text, text, text, text)       to anon, authenticated;
 grant execute on function ss_printer_release(uuid, text)                      to anon, authenticated;
@@ -879,4 +928,5 @@ select 'Operating stations' as change,
              and to_regprocedure('ss_kot_assign(uuid, uuid)') is null
              and to_regprocedure('ss_station_claim(uuid, text, int)') is not null
              and to_regprocedure('ss_printer_claim(uuid, text, int)') is not null
+             and to_regprocedure('ss_virtual_printers(uuid, boolean)') is not null
             then 'OK' else 'NOT APPLIED' end as status;

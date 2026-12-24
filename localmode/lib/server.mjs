@@ -435,7 +435,7 @@ export async function startCommand({ kotJump = null } = {}) {
       }
       // For the app's "use the laptop server" check: is this a Smart Serve local server, and with which events?
       if (p === '/ss-local.json') {
-        return sendJson(res, 200, { local: true, app: 'smartserve-local', mode: dev ? 'dev' : 'event', startedAt: state.startedAt, port: cfg.port, events: snap.events })
+        return sendJson(res, 200, { local: true, app: 'smartserve-local', mode: dev ? 'dev' : 'event', startedAt: state.startedAt, port: cfg.port, events: snap.events, ips: lanAddresses().map((a) => a.ip) })
       }
       if (p === '/qr' || p === '/qr/') return sendQrPage(req, res)
       if (p.startsWith('/media/')) {

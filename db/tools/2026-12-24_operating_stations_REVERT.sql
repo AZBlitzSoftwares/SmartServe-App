@@ -12,6 +12,7 @@ begin
   drop function if exists ss_kot_reprint(uuid, text);
   for r in select def from ss_fn_backup where tag = 'before_stations' loop execute r.def; end loop;
 end $$;
+drop trigger if exists kots_station_virtual on kots;
 update events set stations = null where stations is not null;
 update kots set print_status = 'held' where print_status = 'station' and status = 'open' and waiter_id is null;
 grant execute on function ss_kot_assign(uuid, uuid) to anon, authenticated;

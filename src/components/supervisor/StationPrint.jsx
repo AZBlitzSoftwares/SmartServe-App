@@ -4,7 +4,9 @@ import { getDeviceId } from '../../lib/deviceId'
 import { serviceDates } from '../guest/deviceEntry'
 import { printKotWindow, kotAsOrder } from '../../lib/kotSlip'
 import { watchChanges, onLaptop } from '../../lib/liveRev'
-import { stationsOn, stationName, stationDesks, takeStation, releaseStation, onDesksChanged } from '../../lib/stations'
+import { stationsOn, stationName, stationDesks, takeStation, releaseStation, onDesksChanged, isNet, onServerLaptop, netPrintOffByHand, virtualOn } from '../../lib/stations'
+import { onStationChange, setStation, stationEventId, stationStatus } from '../../lib/printStation'
+import { eposProbe } from '../../lib/eposPrint'
 
 /* Operating stations: the laptop of a station prints that station's KOTs on its own USB
    printer (the printer the desk's Chrome prints on), on any tab, as long as someone is
@@ -14,11 +16,31 @@ import { stationsOn, stationName, stationDesks, takeStation, releaseStation, onD
    Which laptop: set on that laptop, Live Orders > Station 2 > "Print here". */
 
 const PRINT_GAP_MS = 250
+
+/* The event laptop's own desk prints the network printers of all stations by itself (nothing to
+   switch on at the venue): when nobody prints them yet, it was not switched off here by hand, and
+   an Epson printer answers. Other makes stay with the Print Hub. */
+let netLook = 0
+async function netPrintingByItself(events) {
+  if (!onServerLaptop() || stationEventId() || Date.now() - netLook < 10000) return
+  netLook = Date.now()
+  for (const ev of events.filter(e => !virtualOn(e.stations) && !netPrintOffByHand(e.id))) {
+    const { data } = await supabase.from('kitchens').select('printer_ip,printer_port,station_no,is_active').eq('event_id', ev.id)
+    const ips = (data || []).filter(p => p.is_active !== false && p.station_no != null && isNet(p) && [null, 80, 9100].includes(p.printer_port)).map(p => String(p.printer_ip).trim())
+    if (!ips.length) continue
+    const st = await stationStatus(ev.id)
+    if (st.error || (st.station && st.active)) continue
+    const there = await Promise.all(ips.slice(0, 8).map(ip => eposProbe(ip, 4000)))
+    if (there.some(Boolean) && !stationEventId()) { setStation(ev.id, true); return }
+  }
+}
 const autoPrintOn = () => { try { return localStorage.getItem('ss_autoprint') !== 'off' } catch { return true } }
 
 export function StationPrintRunner() {
   const [mine, setMine] = useState([])          // [{ ev, stations: [no] }]
   const [blocked, setBlocked] = useState(false)
+  const [net, setNet] = useState(() => !!stationEventId())   // the network printing notice sits in the same corner
+  useEffect(() => onStationChange(() => setNet(!!stationEventId())), [])
   const st = useRef({ mine: [], at: 0, busy: false, again: false, blocked: false, none: false })
 
   useEffect(() => {
@@ -29,6 +51,7 @@ export function StationPrintRunner() {
     async function whichStations() {
       const { data, error } = await supabase.from('events').select('id,name,stations').not('stations', 'is', null).in('date', serviceDates())
       if (error) { if (/stations/.test(String(error.message || ''))) s.none = true; return }   // no database update yet
+      netPrintingByItself((data || []).filter(e => stationsOn(e.stations))).catch(() => {})
       const out = []
       for (const ev of (data || []).filter(e => stationsOn(e.stations))) {
         const desks = await stationDesks(ev.id)
@@ -85,7 +108,7 @@ export function StationPrintRunner() {
   const off = !autoPrintOn()
   const bad = blocked || off
   return (
-    <div data-testid="station-runner" style={{ position:'fixed', left:12, bottom:12, zIndex:91, maxWidth:'calc(100vw - 180px)',
+    <div data-testid="station-runner" style={{ position:'fixed', left:12, bottom: net ? 72 : 12, zIndex:91, maxWidth:'calc(100vw - 180px)',
       background: bad ? '#FEE2E2' : '#ECFDF5', border:'1.5px solid ' + (bad ? '#FCA5A5' : '#6EE7B7'), color: bad ? '#991B1B' : '#065F46',
       borderRadius:12, padding:'7px 12px', fontSize:12, fontWeight:800, boxShadow:'0 4px 14px rgba(0,0,0,0.12)', lineHeight:1.35 }}>
       🖨 This laptop prints {mine.map(m => m.stations.map(n => stationName(m.ev.stations, n)).join(' + ') + (mine.length > 1 ? ' (' + m.ev.name + ')' : '')).join(' · ')}

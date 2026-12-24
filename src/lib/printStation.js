@@ -17,7 +17,8 @@
    the PIN. A laptop that loses printing to another one switches itself off and says so. */
 import { supabase } from './supabase'
 import { laptopLive, onLive } from './laptopLive'
-import { eposBase, eposCommandXml, eposLinesXml, eposSend } from './eposPrint'
+import { stationsOn } from './stationsOn'
+import { eposBase, eposCommandXml, eposLinesXml, eposProbe, eposSend } from './eposPrint'
 
 const KEY = 'ss_print_station'
 const NAME_KEY = 'ss_print_station_name'
@@ -158,7 +159,7 @@ export function createStation({ eventId, onLog = () => {} }) {
     if (first.ok) return { ok: true, printer: label(main) }
     // a test print must come out of the printer being tested, never the backup
     const b = job.kind === 'test' ? null : endpoint(job.backup_ip, 9100)
-    if (!b || (b.host === main.host && b.port === main.port)) return { ok: false, error: first.error }
+    if (!b || (b.host === main.host && b.port === main.port)) return { ok: false, error: first.error, dead: first.kind === 'blocked' || first.kind === 'timeout' }
     const second = await printOn(b, job, true)
     tellStatus(b, second.status).catch(() => {})
     if (second.ok) return { ok: true, printer: label(b), backup: true }
@@ -193,11 +194,108 @@ export function createStation({ eventId, onLog = () => {} }) {
     setStation(eventId, false)   // the runner stops this station
   }
 
+  async function report(job, r) {
+    const what = job.kind === 'test' ? 'Test print' : job.kind === 'cancel' ? (job.is_partial ? 'Cancel slip (some dishes)' : 'Cancel slip') : job.kot_no || 'KOT'
+    await supabase.rpc('hub_report', { p_kot_id: job.id, p_ok: !!r.ok, p_error: r.ok ? null : r.error, p_hub: hub })
+    if (r.ok) stats.printed++
+    else stats.failed++
+    stats.last = { ok: !!r.ok, text: r.ok ? `${what} · ${job.kitchen_name || ''} on ${r.printer}${r.backup ? ' (backup)' : ''}` : `${what} · ${r.error}`, at: Date.now() }
+    onLog(stats.last)
+    changed()
+  }
+
+  /* Operating stations (guest and captain events): several printers from one laptop. Each printer
+     has its own queue, so a slow printer, or one that is switched off, never holds up the others.
+     The printers are also asked every 10 s whether they are there: Control shows Online / Offline,
+     and what failed on a printer goes out again by itself when it is back (hub_printer_status). */
+  let wide = false
+  const queues = new Map()    // "host:port" -> the end of its queue
+  const waiting = new Map()   // "host:port" -> slips in its queue
+  const mineNow = new Set()   // KOTs in a queue here (a long queue is not taken twice)
+  const printedAt = new Map() // KOT -> when it came out here
+  const deadAt = new Map()    // "host:port" -> when it last did not answer
+  const misses = new Map()
+  const keyOf = ep => `${ep.host}:${ep.port}`
+
+  function enqueue(job) {
+    if (mineNow.has(job.id)) return
+    // handed out a second time (in a queue for more than 45 s) just as it was printed: not again.
+    // "Print KOT" starts a new count (print_attempts 1) and does print again.
+    if ((job.print_attempts || 0) > 1 && Date.now() - (printedAt.get(job.id) || 0) < 60000) {
+      supabase.rpc('hub_report', { p_kot_id: job.id, p_ok: true, p_error: null, p_hub: hub }).then(() => {}, () => {})
+      return
+    }
+    mineNow.add(job.id)
+    const ep = endpoint(job.target_ip, job.target_port)
+    const k = ep ? keyOf(ep) : '-'
+    waiting.set(k, (waiting.get(k) || 0) + 1)
+    const run = async () => {
+      try {
+        if (stopped) return   // left as it is: the next printing laptop takes it after 45 s
+        // just did not answer: the rest of its queue is told at once instead of waiting for each
+        const dead = job.kind !== 'test' && Date.now() - (deadAt.get(k) || 0) < 8000
+        const r = dead ? { ok: false, error: `Printer ${label(ep)} did not answer`, dead: true }
+          : await printJob(job).catch(e => ({ ok: false, error: String(e?.message || e) }))
+        if (r.ok) { deadAt.delete(k); printedAt.set(job.id, Date.now()) }
+        else if (r.dead && !dead) deadAt.set(k, Date.now())
+        await report(job, r)
+      } catch { /* the server did not answer: the KOT stays "printing" and is taken again */ } finally {
+        mineNow.delete(job.id)
+        waiting.set(k, waiting.get(k) - 1)
+      }
+    }
+    queues.set(k, (queues.get(k) || Promise.resolve()).then(run))
+  }
+
+  let lastLook = 0
+  async function lookAtPrinters() {
+    if (Date.now() - lastLook < 10000) return
+    lastLook = Date.now()
+    const { data } = await supabase.from('kitchens').select('printer_ip,printer_port,is_active').eq('event_id', eventId)
+    const eps = new Map()
+    for (const p of data || []) {
+      const ep = p.is_active === false || /^virtual/i.test(String(p.printer_ip || '').trim()) ? null : endpoint(p.printer_ip, p.printer_port)
+      if (ep) eps.set(keyOf(ep), ep)
+    }
+    await Promise.all([...eps].map(async ([k, ep]) => {
+      if (waiting.get(k)) return                       // printing right now: its answer tells
+      const r = await eposProbe(ep.port === 9100 || ep.port === 80 ? ep.host : k, 4000)
+      if (stopped || waiting.get(k)) return
+      if (r) { misses.delete(k); deadAt.delete(k); await tellStatus(ep, r.status) }
+      else {
+        misses.set(k, (misses.get(k) || 0) + 1)
+        if (misses.get(k) >= 2) await tellStatus(ep, 'offline')
+      }
+    }))
+  }
+
+  async function roundWide() {
+    lookAtPrinters().catch(() => {})
+    if (busy) { again = true; return }
+    busy = true
+    try {
+      do {
+        again = false
+        const { data, error } = await supabase.rpc('hub_claim_kots', { p_event_id: eventId, p_hub: hub, p_limit: 12 })
+        if (error) throw new Error(error.message)
+        stats.error = null
+        for (const job of data || []) enqueue(job)
+        if ((data || []).length >= 12) again = true
+      } while (again && !stopped)
+    } catch (e) {
+      stats.error = 'Could not reach the server: ' + (e?.message || e)
+      changed()
+    } finally {
+      busy = false
+    }
+  }
+
   let ready = false   // the event's printing laptop is settled (takeStation below)
   async function round() {
     if (stopped || !ready) return
     if (!(await stillMine().catch(() => true)) || stopped) return
     heartbeat().catch(() => {})
+    if (wide) return roundWide()
     if (busy) { again = true; return }
     busy = true
     try {
@@ -209,13 +307,7 @@ export function createStation({ eventId, onLog = () => {} }) {
         for (const job of data || []) {
           if (stopped) return
           const r = await printJob(job).catch(e => ({ ok: false, error: String(e?.message || e) }))
-          const what = job.kind === 'test' ? 'Test print' : job.kind === 'cancel' ? (job.is_partial ? 'Cancel slip (some dishes)' : 'Cancel slip') : job.kot_no || 'KOT'
-          await supabase.rpc('hub_report', { p_kot_id: job.id, p_ok: !!r.ok, p_error: r.ok ? null : r.error, p_hub: hub })
-          if (r.ok) stats.printed++
-          else stats.failed++
-          stats.last = { ok: !!r.ok, text: r.ok ? `${what} · ${job.kitchen_name || ''} on ${r.printer}${r.backup ? ' (backup)' : ''}` : `${what} · ${r.error}`, at: Date.now() }
-          onLog(stats.last)
-          changed()
+          await report(job, r)
           if ((data || []).length >= 2) again = true
         }
       } while (again && !stopped)
@@ -254,7 +346,9 @@ export function createStation({ eventId, onLog = () => {} }) {
   stats.notice = null
   changed()
   // switched on (or still on after a reload): hold the event, unless another laptop prints
-  takeStation(eventId).then(r => {
+  const kind = supabase.from('events').select('stations').eq('id', eventId).maybeSingle()
+    .then(({ data }) => { wide = stationsOn(data?.stations) }, () => {})
+  kind.then(() => takeStation(eventId)).then(r => {
     if (stopped) return
     if (r.ok) { ready = true; round(); return }
     if (r.error) { stats.error = 'Could not reach the server: ' + r.error; changed(); ready = true; round(); return }
