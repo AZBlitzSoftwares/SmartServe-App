@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { supabase } from '../../lib/supabase'
 import janusLogo from '../../assets/janus_logo.jpg'
 import LaptopOffer from './LaptopOffer'
+import { ownTables, tablesText } from '../../lib/captainTables'
 
 /* The captain's home screen: pick a table, then the menu opens.
 
@@ -35,7 +36,13 @@ import LaptopOffer from './LaptopOffer'
    next sees what was already taken down, and by whom. That is the whole
    point: the guest says "we already gave our order" to whichever captain is
    nearest, and being told "that was someone else's tablet" is exactly the
-   answer that makes them give up on the app. */
+   answer that makes them give up on the app.
+
+   v2.29: a captain with tables of their own (Control > Captains) sees only
+   those here, big, with no scrolling. "All tables" shows the rest when a
+   colleague needs help; the next time this screen opens it is back to their
+   own. The number box and Track work for every table, as before. A captain
+   without own tables sees the whole grid, as before. */
 
 const POLL_MS = 5000
 
@@ -55,6 +62,9 @@ export default function CaptainTableGrid({ eventData, captain, heldCarts, onPick
   const linked = multi && captain?.table_number != null && captain.table_number !== ''
     ? Number(captain.table_number) : null
   const limit = multi ? 0 : (eventData?.max_orders_per_table || 0)
+  const own = multi ? [] : ownTables(captain, total)
+  const [showAll, setShowAll] = useState(false)
+  const onlyOwn = own.length > 0 && !showAll
 
   useEffect(() => {
     load()
@@ -124,7 +134,11 @@ export default function CaptainTableGrid({ eventData, captain, heldCarts, onPick
     pick(n)
   }
 
-  const nums = Array.from({ length: total }, (_, i) => i + 1)
+  const nums = onlyOwn ? own : Array.from({ length: total }, (_, i) => i + 1)
+  // Own tables fill the screen instead of sitting small in a corner
+  const big = onlyOwn && own.length <= 12
+  const cols = !big ? null : own.length <= 3 ? own.length : own.length === 4 ? 2 : own.length <= 9 ? 3 : 4
+  const words = (st, live) => !live ? 'Free' : st === 'red' ? 'At limit · ' + live + ' live' : live + (live === 1 ? ' order' : ' orders') + ' in progress'
 
   return (
     <div style={{ minHeight:'100vh', background:'linear-gradient(160deg,#1A0A0A,#2D1010)',
@@ -135,7 +149,7 @@ export default function CaptainTableGrid({ eventData, captain, heldCarts, onPick
         <img src={janusLogo} alt="" style={{ width:42, height:42, borderRadius:10,
           objectFit:'contain', background:'rgba(232,137,12,0.12)' }} />
         <div style={{ flex:1, minWidth:0 }}>
-          <div style={{ color:'#fff', fontSize:17, fontWeight:900 }}>{linked != null ? 'Your table' : 'Which table?'}</div>
+          <div style={{ color:'#fff', fontSize:17, fontWeight:900 }}>{linked != null || (onlyOwn && own.length === 1) ? 'Your table' : onlyOwn ? 'Your tables' : 'Which table?'}</div>
           <div style={{ color:'rgba(255,255,255,0.5)', fontSize:12, fontWeight:600,
             overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>
             {eventData?.name || ''}
@@ -193,7 +207,7 @@ export default function CaptainTableGrid({ eventData, captain, heldCarts, onPick
           style={{ flexShrink:0, width:96, borderRadius:9, padding:'9px 8px',
             border:'1.5px solid rgba(255,255,255,0.25)', background:'rgba(255,255,255,0.08)',
             color:'#fff', fontSize:14, fontWeight:900, textAlign:'center',
-            fontFamily:'Manrope', outline:'none', boxSizing:'border-box' }} />
+            fontFamily:'Manrope, sans-serif', outline:'none', boxSizing:'border-box' }} />
         <button onClick={goTyped} disabled={!typed}
           style={{ flexShrink:0, borderRadius:9, padding:'9px 18px', fontSize:14,
             fontWeight:900, border:'none',
@@ -201,6 +215,19 @@ export default function CaptainTableGrid({ eventData, captain, heldCarts, onPick
             color: typed ? '#fff' : 'rgba(255,255,255,0.4)',
             cursor: typed ? 'pointer' : 'not-allowed' }}>Go</button>
       </div>
+      )}
+
+      {own.length > 0 && (
+        <div style={{ display:'flex', gap:8, padding:'0 16px 10px', flexShrink:0 }}>
+          {[[false, (own.length === 1 ? 'My table · ' : 'My tables · ') + tablesText(own)], [true, 'All tables']].map(([all, label]) => (
+            <button key={label} onClick={() => setShowAll(all)} aria-pressed={showAll === all}
+              style={{ flex: all ? '0 0 auto' : '1 1 0', minWidth:0, borderRadius:10, padding:'10px 16px', fontSize:14, fontWeight:900,
+                fontFamily:'Manrope, sans-serif', cursor:'pointer', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap',
+                border:'1.5px solid ' + (showAll === all ? '#E8890C' : 'rgba(255,255,255,0.25)'),
+                background: showAll === all ? '#E8890C' : 'transparent',
+                color: showAll === all ? '#fff' : 'rgba(255,255,255,0.75)' }}>{label}</button>
+          ))}
+        </div>
       )}
 
       {multi && linked == null && (
@@ -233,7 +260,7 @@ export default function CaptainTableGrid({ eventData, captain, heldCarts, onPick
                 <button onClick={() => pick(linked)}
                   style={{ position:'relative', width:260, maxWidth:'100%', padding:'26px 10px 22px',
                     borderRadius:24, border:'3px solid ' + tone.border, background:tone.bg,
-                    color:tone.fg, cursor:'pointer', fontFamily:'Manrope',
+                    color:tone.fg, cursor:'pointer', fontFamily:'Manrope, sans-serif',
                     display:'flex', flexDirection:'column', alignItems:'center', gap:4,
                     boxShadow:'0 12px 40px rgba(0,0,0,0.35)' }}>
                   <span style={{ fontSize:13, fontWeight:900, letterSpacing:'1.5px', opacity:0.8 }}>TABLE</span>
@@ -269,8 +296,10 @@ export default function CaptainTableGrid({ eventData, captain, heldCarts, onPick
             or type a table number above.
           </div>
         ) : (
-          <div style={{ display:'grid',
-            gridTemplateColumns:'repeat(auto-fill, minmax(76px, 1fr))', gap:9 }}>
+          <div data-testid="table-grid" style={big
+            ? { display:'grid', gridTemplateColumns:'repeat(' + cols + ', minmax(0, 1fr))', gap:14, paddingTop:10,
+                maxWidth: cols * 300, margin:'0 auto' }
+            : { display:'grid', gridTemplateColumns:'repeat(auto-fill, minmax(76px, 1fr))', gap:9, paddingTop: own.length ? 8 : 0 }}>
             {nums.map(n => {
               const st = stateOf(n)
               const tone = TONE[st]
@@ -282,9 +311,13 @@ export default function CaptainTableGrid({ eventData, captain, heldCarts, onPick
                     border:'2.5px solid ' + tone.border, background:tone.bg,
                     color:tone.fg, fontSize:22, fontWeight:900, cursor:'pointer',
                     display:'flex', flexDirection:'column', alignItems:'center', gap:2,
-                    fontFamily:'Manrope' }}>
+                    fontFamily:'Manrope, sans-serif',
+                    ...(big ? { borderRadius:20, minHeight:'clamp(120px, 20vh, 190px)', justifyContent:'center', gap:6,
+                      fontSize:'clamp(44px, 9vw, 72px)', lineHeight:1 } : null) }}>
                   {n}
-                  {live > 0 && (
+                  {big ? (
+                    <span style={{ fontSize:13, fontWeight:800, lineHeight:1.25, textAlign:'center' }}>{words(st, live)}</span>
+                  ) : live > 0 && (
                     <span style={{ fontSize:9, fontWeight:800, opacity:0.9 }}>
                       {live} live
                     </span>
@@ -296,12 +329,12 @@ export default function CaptainTableGrid({ eventData, captain, heldCarts, onPick
                   {held?.count > 0 && (
                     <>
                       <span style={{ position:'absolute', top:-7, right:-7, background:'#1A0A0A',
-                        color:'#E8890C', borderRadius:999, minWidth:21, height:21,
-                        fontSize:11, fontWeight:900, display:'flex', alignItems:'center',
+                        color:'#E8890C', borderRadius:999, minWidth: big ? 32 : 21, height: big ? 32 : 21,
+                        fontSize: big ? 15 : 11, fontWeight:900, display:'flex', alignItems:'center',
                         justifyContent:'center', padding:'0 5px',
                         border:'2px solid ' + tone.border }}>{held.count}</span>
-                      <span style={{ fontSize:8, fontWeight:800, opacity:0.85,
-                        maxWidth:66, overflow:'hidden', textOverflow:'ellipsis',
+                      <span style={{ fontSize: big ? 12 : 8, fontWeight:800, opacity:0.85, lineHeight:1.25,
+                        maxWidth: big ? '92%' : 66, overflow:'hidden', textOverflow:'ellipsis',
                         whiteSpace:'nowrap' }}>
                         {held.captain ? 'by ' + held.captain : 'in cart'}
                       </span>

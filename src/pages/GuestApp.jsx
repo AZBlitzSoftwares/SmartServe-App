@@ -562,23 +562,36 @@ export default function GuestApp() {
     const pin = String(captain.pin ?? '')
     async function check() {
       try {
-        const { data, error } = await supabase.from('captains').select('id, is_active, pin').eq('id', id).maybeSingle()
+        const { data, error } = await supabase.from('captains').select('*').eq('id', id).maybeSingle()
         if (stop || error) return
         const reason = !data || data.is_active === false ? 'You were signed out: this captain was removed at the desk.'
           : pin && data.pin != null && String(data.pin) !== pin ? 'Your PIN was changed at the desk. Sign in with the new PIN.'
           : null
-        if (!reason) return
+        if (!reason) { followTables(data); return }
         setSignOutReason(reason)
         dropCaptainSession()
         goTo('captain')
       } catch (e) { /* offline */ }
     }
+    // v2.29: the tables the desk gave this captain, also when changed during service
+    function followTables(row) {
+      if (!('own_tables' in row)) return
+      const next = row.own_tables ?? null
+      const same = c => JSON.stringify(c.own_tables ?? null) === JSON.stringify(next)
+      setCaptain(prev => !prev || prev.id !== row.id || same(prev) ? prev : { ...prev, own_tables: next })
+      try {
+        const cur = JSON.parse(localStorage.getItem('ss_captain_session') || 'null')
+        if (cur && cur.id === row.id && !same(cur)) localStorage.setItem('ss_captain_session', JSON.stringify({ ...cur, own_tables: next }))
+      } catch { /* storage full or blocked: the in-memory copy is current */ }
+    }
     check()
-    // laptop: as soon as captains change there (v2.20); cloud: every minute, as before
-    const stopWatch = watchChanges(check, { part:'staff', cloudMs:60000, everyMs:2000, safetyMs:60000 })
+    const again = setTimeout(check, 4000)   // a change in the seconds before the watch below has started
+    // laptop: as soon as captains change there (v2.20); cloud: every minute, as before,
+    // and every 15 s while the captain is looking at the tables
+    const stopWatch = watchChanges(check, { part:'staff', cloudMs:() => appStateRef.current === 'captaintable' ? 15000 : 60000, everyMs:2000, safetyMs:60000 })
     const vis = () => { if (document.visibilityState === 'visible') check() }
     document.addEventListener('visibilitychange', vis)
-    return () => { stop = true; stopWatch(); document.removeEventListener('visibilitychange', vis) }
+    return () => { stop = true; clearTimeout(again); stopWatch(); document.removeEventListener('visibilitychange', vis) }
   }, [captain?.id])
 
   // The Update button is for staff: guest screens update quietly at a safe moment

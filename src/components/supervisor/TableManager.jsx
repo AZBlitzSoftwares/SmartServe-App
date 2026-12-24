@@ -10,6 +10,7 @@ import OfflineKitCard from './OfflineKitCard'
 import Fold from './Fold'
 import { jumpTo, setFold } from '../../lib/fold'
 import { watchChanges } from '../../lib/liveRev'
+import { coverage, tablesText } from '../../lib/captainTables'
 import { stationsOn, isUsb, isNet, virtualOn, stationDesks, printerWindows, windowsMissing, switchedOff } from '../../lib/stations'
 
 /* Table management for the current event.
@@ -124,8 +125,8 @@ export default function TableManager({ eventData, onEventChange }) {
         {(mode === 'multi' || mode === 'maestro') && <KitchenSetup eventData={eventData} onEventChange={onEventChange} />}
 
         {mode === 'captain' && <>
-          {sectionHead('ss-captains', 'Captains', 'Name and 4-digit PIN for each captain. On the tablet they sign in with these; the event is found automatically.')}
-          <CaptainList eventId={eventData.id} />
+          {sectionHead('ss-captains', 'Captains', 'Name, 4-digit PIN and tables of each captain. On the tablet they sign in with name and PIN; the event is found automatically.')}
+          <CaptainList eventId={eventData.id} tableCount={eventData.number_of_tables || 0} />
         </>}
 
         {mode === 'self' && <TablesSection eventData={eventData} onEventChange={onEventChange} showTablets />}
@@ -180,7 +181,7 @@ function BasicReadiness({ eventData, mode }) {
       const [cats, waiters, caps, tables, sups] = await Promise.all([
         supabase.from('menu_categories').select('id').eq('event_id', ev),
         supabase.from('waiters').select('id').eq('event_id', ev).eq('is_active', true),
-        supabase.from('captains').select('id, pin').eq('event_id', ev).eq('is_active', true),
+        supabase.from('captains').select('*').eq('event_id', ev).eq('is_active', true),
         supabase.from('tables').select('id, claimed_by_device, last_seen_at, claimed_at').eq('event_id', ev),
         supabase.from('supervisors').select('id').eq('event_id', ev).eq('is_active', true),
       ])
@@ -219,6 +220,10 @@ function BasicReadiness({ eventData, mode }) {
       ...(missing.length ? [s.name + ': open the printer window for ' + missing.map(p => p.name).join(' and ')] : []),
     ]
   })
+  // Tables given to captains: one that nobody looks after shows on no tablet, unless
+  // some captain has no tables of their own (they see every table)
+  const cov = mode === 'captain' ? coverage(d.caps, n) : null
+  const orphans = cov?.used && !cov.free.length ? cov.none : []
   const checks = [
     { id:'ss-courses', title:'Menu', ok: d.items.length > 0, detail: d.items.length
         ? d.items.length + ' dishes in ' + d.cats + ' categories'
@@ -226,8 +231,10 @@ function BasicReadiness({ eventData, mode }) {
     { id:'st-tables', title:'Tables', ok: n > 0, detail: n ? n + ' tables at this event' : 'Set the number of tables' },
     ...(mode === 'self' ? [{ id:'st-tables', title:'Tablets', ok: n > 0 && live >= n,
         detail: live + ' of ' + n + ' tables have a working tablet' }] : []),
-    ...(mode === 'captain' ? [{ id:'ss-captains', title:'Captains', ok: d.caps.length > 0 && d.caps.every(c => /^\d{4}$/.test(String(c.pin || ''))),
-        detail: !d.caps.length ? 'No captains yet — nobody can take orders' : d.caps.length + ' captains with a sign-in PIN' }] : []),
+    ...(mode === 'captain' ? [{ id:'ss-captains', title:'Captains', ok: d.caps.length > 0 && d.caps.every(c => /^\d{4}$/.test(String(c.pin || ''))) && !orphans.length,
+        detail: !d.caps.length ? 'No captains yet — nobody can take orders'
+          : orphans.length ? (orphans.length === 1 ? 'Table ' : 'Tables ') + tablesText(orphans) + (orphans.length === 1 ? ' has' : ' have') + ' no captain'
+          : d.caps.length + ' captains with a sign-in PIN' + (cov.used && !cov.none.length ? ', every table has a captain' : '') }] : []),
     { id:'ss-waiters', title:'Waiters', ok: d.waiters.length > 0, detail: d.waiters.length ? d.waiters.length + ' waiters' : 'No waiters yet' },
     ...(st && d.prn ? [{ id:'ss-printing', title:'Operating stations', ok: !stBad.length,
       detail: stBad.length ? stBad.join(' · ') : st.list.length + (st.list.length === 1 ? ' station, ' : ' stations, ') + d.prn.filter(p => p.station_no != null).length + ' printer(s)' }] : []),
