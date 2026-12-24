@@ -19,24 +19,38 @@ const PRINT_GAP_MS = 250
 
 /* The event laptop's own desk prints the network printers of all stations by itself (nothing to
    switch on at the venue): when nobody prints them yet, it was not switched off here by hand, and
-   an Epson printer answers. Other makes stay with the Print Hub. */
+   an Epson printer answers. Other makes stay with the Print Hub.
+   A laptop prints for one event at a time: the event open on this desk (a Dry Run of the same day
+   must not keep it). Only what was switched on by hand stays where it is. */
 let netLook = 0
-async function netPrintingByItself(events) {
-  if (!onServerLaptop() || stationEventId() || Date.now() - netLook < 10000) return
-  netLook = Date.now()
-  for (const ev of events.filter(e => !virtualOn(e.stations) && !netPrintOffByHand(e.id))) {
+let lookedFor = null
+const AUTO = 'ss_net_print_auto'
+const autoFor = () => { try { return localStorage.getItem(AUTO) } catch { return null } }
+async function netPrintingByItself(events, openId) {
+  if (!onServerLaptop() || !openId) return
+  const now = stationEventId()
+  if (now === openId || (now && autoFor() !== now)) return
+  if (lookedFor === openId && Date.now() - netLook < 10000) return
+  netLook = Date.now(); lookedFor = openId
+  for (const ev of events.filter(e => e.id === openId && !virtualOn(e.stations) && !netPrintOffByHand(e.id))) {
     const { data } = await supabase.from('kitchens').select('printer_ip,printer_port,station_no,is_active').eq('event_id', ev.id)
     const ips = (data || []).filter(p => p.is_active !== false && p.station_no != null && isNet(p) && [null, 80, 9100].includes(p.printer_port)).map(p => String(p.printer_ip).trim())
     if (!ips.length) continue
     const st = await stationStatus(ev.id)
     if (st.error || (st.station && st.active)) continue
     const there = await Promise.all(ips.slice(0, 8).map(ip => eposProbe(ip, 4000)))
-    if (there.some(Boolean) && !stationEventId()) { setStation(ev.id, true); return }
+    if (there.some(Boolean) && stationEventId() === now) {
+      try { localStorage.setItem(AUTO, ev.id) } catch { /* private mode */ }
+      setStation(ev.id, true)
+      return
+    }
   }
 }
 const autoPrintOn = () => { try { return localStorage.getItem('ss_autoprint') !== 'off' } catch { return true } }
 
-export function StationPrintRunner() {
+export function StationPrintRunner({ openId }) {
+  const open = useRef(openId)
+  useEffect(() => { open.current = openId }, [openId])
   const [mine, setMine] = useState([])          // [{ ev, stations: [no] }]
   const [blocked, setBlocked] = useState(false)
   const [net, setNet] = useState(() => !!stationEventId())   // the network printing notice sits in the same corner
@@ -51,7 +65,7 @@ export function StationPrintRunner() {
     async function whichStations() {
       const { data, error } = await supabase.from('events').select('id,name,stations').not('stations', 'is', null).in('date', serviceDates())
       if (error) { if (/stations/.test(String(error.message || ''))) s.none = true; return }   // no database update yet
-      netPrintingByItself((data || []).filter(e => stationsOn(e.stations))).catch(() => {})
+      netPrintingByItself((data || []).filter(e => stationsOn(e.stations)), open.current).catch(() => {})
       const out = []
       for (const ev of (data || []).filter(e => stationsOn(e.stations))) {
         const desks = await stationDesks(ev.id)

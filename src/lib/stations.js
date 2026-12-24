@@ -158,7 +158,10 @@ export const onServerLaptop = () => typeof window !== 'undefined' && !!window.__
 const NET_OFF = 'ss_net_print_off:'
 export const netPrintOffByHand = id => { try { return localStorage.getItem(NET_OFF + id) === '1' } catch { return false } }
 export function setNetPrint(eventId, on) {
-  try { if (on) localStorage.removeItem(NET_OFF + eventId); else localStorage.setItem(NET_OFF + eventId, '1') } catch { /* private mode */ }
+  try {
+    localStorage.removeItem('ss_net_print_auto')   // switched by hand: it stays with this event
+    if (on) localStorage.removeItem(NET_OFF + eventId); else localStorage.setItem(NET_OFF + eventId, '1')
+  } catch { /* private mode */ }
   setStation(eventId, on)
 }
 export const netPrintHere = eventId => stationEventId() === eventId

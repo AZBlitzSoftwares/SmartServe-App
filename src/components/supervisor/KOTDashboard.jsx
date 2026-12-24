@@ -214,7 +214,7 @@ const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, st
   )
 })
 
-const BUILD_VERSION = 'v2.26 \u00B7 2026-12-24'
+const BUILD_VERSION = 'v2.26.1 \u00B7 2026-12-24'
 // this device's Live Orders tab (new / assigned)
 const LIVE_TAB_KEY = 'ss_live_tab'
 
@@ -992,21 +992,22 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
       {st && kotMode && (st.list.length > 1 || usbHere.length > 0) && (
         <div data-testid="station-bar" style={{ display:'flex', alignItems:'center', gap:8, flexWrap:'wrap', background:'#fff', borderRadius:12, padding:'8px 12px', marginBottom:10, boxShadow:'var(--shadow)' }}>
           {st.list.length > 1 && <>
-            <span style={{ fontSize:13, fontWeight:900, color:'#0F172A' }}>This screen</span>
+            <span style={{ fontSize:13, fontWeight:900, color:'#0F172A' }}>This screen shows</span>
             {[{ no: 0, name: 'All stations' }, ...st.list].map(s => {
               const on = pick === s.no
               const n = openAt(s.no)
               return (
                 <button key={s.no} data-testid={'pick-' + s.no} onClick={() => pickStation(s.no)}
                   style={{ border:'1.5px solid ' + (on ? '#0F766E' : 'var(--line)'), background: on ? '#0F766E' : '#fff', color: on ? '#fff' : 'var(--ink)',
-                    borderRadius:999, padding:'7px 14px', fontSize:13, fontWeight:800, cursor:'pointer', whiteSpace:'nowrap' }}>
-                  {s.name}{s.paused ? ' (paused)' : ''}{n > 0 && <span style={{ marginLeft:6, opacity:0.85 }}>{n}</span>}
+                    borderRadius:12, padding:'6px 16px', fontSize:14, fontWeight:900, cursor:'pointer', whiteSpace:'nowrap', lineHeight:1.25, textAlign:'center' }}>
+                  {s.name}{s.paused ? ' (paused)' : ''}
+                  <span data-testid={'open-' + s.no} style={{ display:'block', fontSize:11.5, fontWeight:700, opacity: on ? 0.9 : 0.7 }}>{n === 0 ? 'no open KOTs' : n === 1 ? '1 KOT open' : n + ' KOTs open'}</span>
                 </button>
               )
             })}
           </>}
           <span style={{ flex:1 }} />
-          {usbHere.map(s => <StationLaptop key={s.no} eventId={eventData.id} no={s.no} name={s.name} desk={desks.find(d => d.station === s.no) || null} small />)}
+          {!virtualOn(st) && usbHere.map(s => <StationLaptop key={s.no} eventId={eventData.id} no={s.no} name={s.name} desk={desks.find(d => d.station === s.no) || null} small />)}
         </div>
       )}
       {stuck.map(x => (

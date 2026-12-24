@@ -253,6 +253,8 @@ export default function SupervisorApp() {
   const activeTab = chosenTab === 'feedback' && !feedbackTab ? 'kot' : chosenTab
   if (!authed) return <SupervisorLogin onLogin={(user) => {
     if (SCREEN_ROLES.includes(user?.role)) { try { localStorage.setItem(SCREEN_KEY, JSON.stringify(user)) } catch { /* private mode */ } }
+    // another desk signs in on the same page: open its own event, not the one still open from before
+    if (user?.role === 'supervisor' && user.event_id !== eventData?.id) { eventManuallySet.current = false; setEventData(null) }
     setCurrentUser(user); setAuthed(true)
   }} />
   if (SCREEN_ROLES.includes(currentUser?.role)) return (
@@ -468,7 +470,7 @@ export default function SupervisorApp() {
       {/* "Print from this laptop" (Control › Kitchens & printers) keeps printing on every tab */}
       <PrintStationRunner />
       <AutoAssignRunner />
-      <StationPrintRunner />
+      <StationPrintRunner openId={eventData?.id} />
 
       {/* Docked over the board rather than living in a tab. A supervisor
           answering "table 12 has been waiting" needs to see table 12 while

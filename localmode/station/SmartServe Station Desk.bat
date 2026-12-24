@@ -90,12 +90,14 @@ $null = New-Item -ItemType Directory -Force -Path $base
 [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject ([pscustomobject]@{ server = $server; main = $main; more = @($more) }) -Compress))
 
 Open-Window '/supervisor' (Get-Folder 'Station Desk' $main) $main '--start-maximized'
-foreach ($m in $more) {
+# every USB printer in a window of its own, the KOT printer too: the desk is never covered while a slip prints
+foreach ($m in (@($main) + @($more))) {
+  if (-not $m) { continue }
   Start-Sleep -Seconds 2
   Open-Window ('/printer?on=' + [uri]::EscapeDataString($m)) (Get-Folder 'Printer' $m) $m '--window-size=620,560'
 }
 Write-Host ''
 Write-Host 'Opened. In the desk window: sign in, Live Orders, tap this station, then "Print Station ... on this laptop".'
-if ($more.Count) { Write-Host 'In the small window: tap which KOT printer it is, then Test print. Keep it open.' }
+Write-Host 'In each small window: tap which KOT printer it is, then Test print. Keep it open (it may stay behind the desk).'
 Start-Sleep -Seconds 12
 exit 0

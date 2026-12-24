@@ -245,6 +245,7 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
           const ps = at(s.no)
           const usb = ps.filter(p => isUsb(p) && !net[p.id])
           const missing = windowsMissing(usb, windows)
+          const ownWindow = usb.length > 0 && usb.every(p => windows.some(w => w.kitchen === p.id && w.open))
           return (
             <div key={s.no} data-station={s.no} style={{ ...box, marginBottom:0, borderTop:'4px solid ' + (s.paused ? '#94A3B8' : '#0F766E'), minWidth:0 }}>
               <div style={{ display:'flex', alignItems:'center', gap:8, flexWrap:'wrap' }}>
@@ -307,18 +308,20 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
                 )
               })}
               {!ps.length && <div style={{ marginTop:10, fontSize:12.5, color:'#B91C1C', fontWeight:700 }}>No printer yet: this station gets no KOTs.</div>}
-              {usb.length > 1 && (missing.length
+              {usb.length > 1 && !virtual && (missing.length
                 ? <div data-testid={'windows-' + s.no} style={{ marginTop:8, fontSize:12.5, color:'#92400E', fontWeight:700, lineHeight:1.5, background:'#FEF3C7', borderRadius:9, padding:'7px 10px' }}>
                     {usb.length} USB printers on one laptop: open a printer window for {missing.map(p => p.name).join(' and ')}. On {s.name}’s laptop: “7 Second USB Printer” (Offline Kit) or “SmartServe Station Desk”. Until then these KOTs come out on its main printer.</div>
                 : <div data-testid={'windows-' + s.no} style={{ marginTop:8, fontSize:12.5, color:'#15803D', fontWeight:700 }}>All {usb.length} USB printers are covered ✓</div>)}
               {ps.length < MAX_PRINTERS && <button data-testid={'add-printer-' + s.no} onClick={async () => { await insertPrinter(s.no, (st.list.length > 1 ? s.name + ' printer ' : 'Printer ') + (ps.length + 1), ps.length ? [] : null); await reload(); changed() }}
                 style={{ marginTop:10, border:'1.5px dashed var(--line)', background:'var(--bg)', borderRadius:10, padding:'7px 13px', fontSize:12.5, fontWeight:800, cursor:'pointer' }}>+ Add printer</button>}
 
-              {usb.length > 0 && (
+              {ownWindow && !virtual && usb.length === 1 && <div style={{ marginTop:8, fontSize:12.5, color:'#15803D', fontWeight:700 }}>Prints in its own window ✓ The desk stays free.</div>}
+              {usb.length > 0 && !virtual && !ownWindow && (
                 <div style={{ borderTop:'1px solid var(--line)', marginTop:10, paddingTop:10 }}>
                   <StationLaptop eventId={ev.id} no={s.no} name={s.name} desk={desks.find(d => d.station === s.no) || null} small />
                   {!desks.some(d => d.station === s.no) && <div style={{ ...small, fontSize:12, marginTop:5, ...(s.auto ? { color:'#B91C1C', fontWeight:700 } : {}) }}>
                     {s.auto ? 'Needed for auto-print: ' : 'Not chosen yet: slips print where the waiter is assigned. '}On {s.name}’s own laptop, open Live Orders{st.list.length > 1 ? ', tap ' + s.name : ''} and tap this button.</div>}
+                  {s.auto && usb.length === 1 && <div style={{ ...small, fontSize:12, marginTop:5 }}>Better: give this printer its own small window (“7 Second USB Printer” or “SmartServe Station Desk”), so that no tap on the desk is lost while a slip prints.</div>}
                 </div>
               )}
             </div>

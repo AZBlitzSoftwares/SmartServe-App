@@ -160,8 +160,9 @@ Set in Control > KOT printing > Operating stations, best before Prepare Event.
   - by network (LAN cable or Wi-Fi): Control > KOT printing > Network printers > **Find printers** > add them. The desk
     window on Station 1's laptop prints them all by itself (Epson printers); keep that desk open. Other makes: type
     the address and use **4 Start Print Hub** instead (tap Stop at Network printers first; only one of the two prints);
-  - by USB: the desk window prints on the first one. Each further one gets a small window of its own:
-    **7 Second USB Printer** on Station 1's laptop, or "second USB printer" in SmartServe Station Desk on the others.
+  - by USB: each printer in a small window of its own: **7 Second USB Printer** on Station 1's laptop (run it once per
+    printer); SmartServe Station Desk opens them by itself on the others. (Without it the desk window prints on the first
+    one, but Chrome's print box then covers the desk for half a second per slip and a tap in that moment is lost.)
     In that window tap which KOT printer it is, then Test print. It may stay behind other windows.
     If it is closed, its KOTs come out on the desk window's printer after about 20 seconds.
 - A network switch: one cable from the switch to our router (the router gives the printers their addresses), then the

@@ -65,8 +65,9 @@ if [ $ASK = 1 ]; then
 fi
 mkdir -p "$BASE"; printf '%s\n%s\n%s\n' "$SERVER" "$MAIN" "$MORE" > "$FILE"
 open_window "/supervisor" "$BASE/Station Desk $MAIN" "$MAIN" "--start-maximized"
-for m in $MORE; do sleep 2; open_window "/printer?on=$m" "$BASE/Printer $m" "$m" "--window-size=620,560"; done
+# every USB printer in a window of its own, the KOT printer too: the desk is never covered while a slip prints
+for m in $MAIN $MORE; do sleep 2; open_window "/printer?on=$m" "$BASE/Printer $m" "$m" "--window-size=620,560"; done
 echo
 echo "Opened. In the desk window: sign in, Live Orders, tap this station, then \"Print Station ... on this laptop\"."
-[ -n "$MORE" ] && echo "In the small window: tap which KOT printer it is, then Test print. Keep it open."
+echo "In each small window: tap which KOT printer it is, then Test print. Keep it open (it may stay behind the desk)."
 exit 0

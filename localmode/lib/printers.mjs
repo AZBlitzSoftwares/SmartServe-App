@@ -1,8 +1,11 @@
-// A second (third) USB printer on this laptop.
+// USB printers of this laptop in small windows of their own (/printer).
 //
-// A browser prints on one printer only, without a dialog. The desk window has the
-// first USB printer; each further one gets a small window of its own (/printer): a
-// browser profile that prints on that printer, whatever the computer's default is.
+// A browser prints on one printer only, without a dialog. The desk window prints on
+// the first USB printer; each further one needs a small window: a browser profile that
+// prints on that printer, whatever the computer's default is.
+// At a station on auto-print the first printer is better in its own window too: while
+// the desk window itself prints a slip, Chrome's print box covers it for about half a
+// second and a tap in that moment is lost. A window of its own never disturbs the desk.
 //
 //   node ss-local.mjs printers            list this laptop's printers and choose one
 //   node ss-local.mjs printers --list     only the list
@@ -90,8 +93,8 @@ export async function printersCommand({ list = false } = {}) {
   const running = await serverRunning(cfg)
   const base = running ? `http://localhost:${running.port || cfg.port}` : String(cfg.appUrl || CLOUD_APP).replace(/\/+$/, '')
   console.log(`
-Type the number of the SECOND KOT printer: it gets a small window of its own.
-(Third printer: run this again. To make the DESK window print on another
+Type the number of a KOT printer: it gets a small window of its own.
+(Another printer: run this again. To make the DESK window print on another
 printer, type D and its number, for example D1.)
 `)
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout })
@@ -108,7 +111,6 @@ printer, type D and its number, for example D1.)
         console.log(`\nThe desk window now prints on "${p.name}". Open it with "${LAUNCHER.desk}".`)
         return
       }
-      if (p.name === main) { console.log('The desk window already prints on this printer. Choose the other one.'); continue }
       const r = openPrinterWindow(p.name, base, cfg)
       if (!r.ok) throw new UserError(r.reason)
       console.log(`\nA window for "${p.name}" is open (${running ? 'the Local Server on this laptop' : 'the cloud'}).`)
