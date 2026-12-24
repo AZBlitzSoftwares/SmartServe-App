@@ -249,8 +249,10 @@ export default function SupervisorApp() {
   }
 
   const feedbackTab = !eventData || eventData.service_mode !== 'captain'
+  // a station's own login: its orders and the menu (sold out); the rest is the main desk's
+  const stationLogin = currentUser?.station || 0
   // Feedback was open and the desk switched to a captain event: show its first tab instead
-  const activeTab = chosenTab === 'feedback' && !feedbackTab ? 'kot' : chosenTab
+  const activeTab = (chosenTab === 'feedback' && !feedbackTab) || (stationLogin && !['kot', 'menu'].includes(chosenTab)) ? 'kot' : chosenTab
   if (!authed) return <SupervisorLogin onLogin={(user) => {
     if (SCREEN_ROLES.includes(user?.role)) { try { localStorage.setItem(SCREEN_KEY, JSON.stringify(user)) } catch { /* private mode */ } }
     // another desk signs in on the same page: open its own event, not the one still open from before
@@ -278,7 +280,7 @@ export default function SupervisorApp() {
     // which would also expose every other event and staff deletion.
     { id:'tables',  label:'Control',  emoji:'🎛️', badge:0 },
     ...(isAdmin ? [{ id:'events', label:'Events', emoji:'📅', badge:0 }] : []),
-  ]
+  ].filter(t => !stationLogin || ['kot', 'menu'].includes(t.id))
 
   return (
     <div style={{ minHeight:'100vh', background:'var(--bg)', paddingBottom:110 }}>
@@ -339,7 +341,7 @@ export default function SupervisorApp() {
         <div>
           <div style={{ color:'#fff', fontWeight:800, fontSize:16 }}>
             Janu's <span style={{ color:'#E8890C' }}>Smart Serve</span>
-            <span style={{ color:'rgba(255,255,255,0.5)', fontSize:12, fontWeight:500, marginLeft:8 }}>{isAdmin?'Admin':'Supervisor'}</span>
+            <span style={{ color:'rgba(255,255,255,0.5)', fontSize:12, fontWeight:500, marginLeft:8 }}>{isAdmin ? 'Admin' : stationLogin ? currentUser.name : 'Supervisor'}</span>
           </div>
           {eventData && (
             isAdmin
@@ -454,7 +456,7 @@ export default function SupervisorApp() {
           </div>
         )}
         {activeTab==='kot'     && eventData?.multi_kitchen && !eventData?.maestro && <KitchenBoard eventData={eventData} />}
-        {activeTab==='kot'     && !eventData?.multi_kitchen && <KOTDashboard eventData={eventData} onOrderCountChange={setOrderCount} onNewOrder={() => setOrderCount(c=>c+1)} />}
+        {activeTab==='kot'     && !eventData?.multi_kitchen && <KOTDashboard eventData={eventData} station={stationLogin} isAdmin={isAdmin} onOrderCountChange={setOrderCount} onNewOrder={() => setOrderCount(c=>c+1)} />}
         {activeTab==='menu'    && <MenuManager eventData={eventData} onEventChange={setEventData} />}
         {activeTab==='reports' && eventData?.maestro && (
           <Suspense fallback={<div style={{ padding:40, textAlign:'center', color:'#888' }}>Loading…</div>}>

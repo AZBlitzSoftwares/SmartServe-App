@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { eposScan, eposTestPrint, subnetsToSearch } from '../../lib/eposPrint'
+import { eposScan, eposTestPrint, eposProbe, subnetsToSearch } from '../../lib/eposPrint'
 import { stationStatus, takeStation } from '../../lib/printStation'
 import PrintHubDownload from './PrintHubDownload'
 import { isUsb, isNet, setNetPrint, useNetPrinting, stationName, MAX_PRINTERS } from '../../lib/stations'
@@ -7,7 +7,9 @@ import { isUsb, isNet, setNetPrint, useNetPrinting, stationName, MAX_PRINTERS } 
 /* Network printers of an event with operating stations (Control > KOT printing).
 
    "Find printers" asks every address of this laptop's network and lists the Epson printers
-   that answer; one tap adds them to a station. No address to type, no Print Hub to start:
+   that answer; a tap on a station puts a printer there, a tap on another station moves it.
+   A printer that got a new address from the router is tapped back to its old entry. An address
+   can also be typed. No Print Hub to start:
    the desk's own page prints them (lib/printStation.js), from one laptop for all stations.
    On the event laptop that switches itself on (StationPrintRunner). */
 
@@ -61,12 +63,14 @@ export function NetPrintLine({ eventId, compact }) {
   )
 }
 
-export default function NetPrinters({ eventId, st, printers, desks, windows, addPrinter, savePrinter, onAdded }) {
+export default function NetPrinters({ eventId, st, printers, desks, windows, addPrinter, savePrinter, dropPrinter, onAdded }) {
   const [found, setFound] = useState(null)     // null = not searched yet; [{ ip, status }]
   const [scan, setScan] = useState(null)       // the network being searched
   const [note, setNote] = useState(null)       // { bad, text }
   const [busy, setBusy] = useState('')
   const [hub, setHub] = useState(false)
+  const [searched, setSearched] = useState(false) // a whole search is done (not only an address typed)
+  const [typed, setTyped] = useState(null)     // null = closed, else the address being typed
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
 
@@ -76,7 +80,7 @@ export default function NetPrinters({ eventId, st, printers, desks, windows, add
   const hasNet = act.some(p => p.station_no != null && isNet(p))
 
   async function find() {
-    setNote(null); setFound([])
+    setNote(null); setFound([]); setSearched(false)
     const { nets, all } = await networks(act)
     const got = []
     await eposScan(nets, {
@@ -85,9 +89,19 @@ export default function NetPrinters({ eventId, st, printers, desks, windows, add
       stopAfterFirstNet: !all,
     })
     if (!alive.current) return
-    setScan(null)
+    setScan(null); setSearched(true)
     if (!got.length) setNote({ bad: true, text: 'No printer answered on ' + nets.slice(0, 3).map(n => n + '.x').join(', ') + (nets.length > 3 ? ' and ' + (nets.length - 3) + ' more' : '') +
       '. Check: printer switched on, its cable in the switch, the switch connected to our router, this laptop on the same router. If Chrome asked about devices on your local network, tap Allow and search again.' })
+  }
+  async function check() {
+    const ip = hostOf(typed)
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) { setNote({ bad: true, text: 'Type the address like 192.168.10.201.' }); return }
+    setBusy('type'); setNote(null)
+    const ok = await eposProbe(ip, 5000).catch(() => null)
+    if (!alive.current) return
+    setBusy('')
+    if (!ok) { setNote({ bad: true, text: ip + ' did not answer. Check that it is switched on and its cable is in the switch. “Find printers” shows the address of every printer that answers.' }); return }
+    setFound(f => [...(f || []).filter(x => x.ip !== ip), { ip, status: ok.status }]); setTyped(null)
   }
   async function slip(ip) {
     setBusy(ip)
@@ -95,11 +109,32 @@ export default function NetPrinters({ eventId, st, printers, desks, windows, add
     setBusy('')
     setNote(r.ok ? { text: 'A slip with ' + ip + ' came out of that printer.' } : { bad: true, text: r.text })
   }
+  const spares = no => (desks.some(d => d.station === no) ? [] : at(no).filter(p => isUsb(p) && !windows.some(w => w.kitchen === p.id)))
+  // On the wrong station: it moves, with what it prints
+  async function move(p, no) {
+    if (at(no).length - spares(no).length >= MAX_PRINTERS) { setNote({ bad: true, text: stationName(st, no) + ' already has ' + MAX_PRINTERS + ' printers.' }); return }
+    setBusy('add'); setNote(null)
+    const spare = spares(no)[0]
+    const empty = Array.isArray(p.prints) && !p.prints.length
+    // a name nobody typed (Station 1 printer 2) follows its station
+    const name = /^(station \d+ )?printer( \d+)?$/i.test(p.name.trim()) ? stationName(st, no) + ' printer' + (at(no).length - (spare ? 1 : 0) ? ' ' + (at(no).length - (spare ? 1 : 0) + 1) : '') : p.name
+    await savePrinter(p, { station_no: no, name, ...(spare && empty ? { prints: spare.prints } : {}), ...(spare?.is_default ? { is_default: true } : {}) })
+    if (spare) await dropPrinter(spare)
+    setBusy(''); await onAdded()
+    setNote({ text: name + ' is now at ' + stationName(st, no) + '.' })
+  }
+  // The router gave a printer a new address
+  async function sameOne(p, ip) {
+    setBusy('add'); setNote(null)
+    await savePrinter(p, { printer_ip: ip, printer_port: 9100, printer_status: null, printer_checked_at: null })
+    setBusy(''); await onAdded()
+    setNote({ text: p.name + ' now has the address ' + ip + '.' })
+  }
   /* A USB printer nobody has chosen a laptop for is only the start-up entry: it takes the first
      address; after that new printers are added. */
   async function add(ips, no) {
     setBusy('add'); setNote(null)
-    const spare = desks.some(d => d.station === no) ? [] : at(no).filter(p => isUsb(p) && !windows.some(w => w.kitchen === p.id))
+    const spare = spares(no)
     let n = at(no).length, left = 0
     for (const ip of ips) {
       const p = spare.shift()
@@ -112,18 +147,22 @@ export default function NetPrinters({ eventId, st, printers, desks, windows, add
     if (!who.error && !(who.station && who.active)) setNetPrint(eventId, true)
     setBusy('')
     await onAdded()
-    setNote(left ? { bad: true, text: left + ' not added: a station has at most ' + MAX_PRINTERS + ' printers.' } : { text: 'Added to ' + stationName(st, no) + '. Now tick below what each one prints.' })
+    setNote(left ? { bad: true, text: left + ' not added: a station has at most ' + MAX_PRINTERS + ' printers.' } : { text: 'Added to ' + stationName(st, no) + '. Check below what it prints.' })
   }
 
   const free = (found || []).filter(f => !user(f.ip))
+  // set printers that did not answer this search: one of the new addresses may be theirs
+  const lost = !searched || !found.length ? [] : act.filter(p => p.station_no != null && isNet(p) && !found.some(f => f.ip === hostOf(p.printer_ip)))
+  const seg = on => ({ ...btn(on ? '#0F766E' : '#fff', on ? '#fff' : '#0F766E', '#0F766E'), padding:'7px 14px', fontSize:13 })
   const box = { background:'#fff', borderRadius:14, padding:'14px 16px', marginBottom:12, boxShadow:'var(--shadow)' }
   const small = { fontSize:12.5, color:'var(--ink2)', lineHeight:1.5 }
   return (
     <div style={box} data-testid="net-printers">
       <div style={{ display:'flex', alignItems:'center', gap:12, flexWrap:'wrap' }}>
         <div style={{ flex:1, minWidth:240 }}>
-          <div style={{ fontWeight:900, fontSize:15 }}>Network printers</div>
-          <div style={{ ...small, marginTop:2 }}>Cable the printers to the switch, the switch to our router, and switch them on. Then:</div>
+          <div style={{ fontWeight:900, fontSize:15 }}>2 · LAN printers</div>
+          <div style={{ ...small, marginTop:2 }}>Cables: printers and laptop into the switch, the switch into our router. Switch the printers on and tap Find printers.
+            {st.list.length > 1 && ' “Print a slip” shows which printer it is; then tap its station.'}</div>
         </div>
         <button data-testid="find-net" onClick={find} disabled={!!scan || busy === 'add'} style={{ ...btn('var(--ink)', '#fff'), padding:'9px 18px', fontSize:13.5, borderRadius:999 }}>
           {scan ? '🔎 Searching ' + scan + '.x …' : found ? '🔎 Search again' : '🔎 Find printers'}</button>
@@ -138,15 +177,20 @@ export default function NetPrinters({ eventId, st, printers, desks, windows, add
                 {f.status !== 'online' && <span style={{ fontSize:12, fontWeight:800, color:'#B45309' }}>{f.status === 'paper_out' ? 'Paper out' : 'Paper low'}</span>}
                 <button onClick={() => slip(f.ip)} disabled={busy === f.ip} style={btn('#fff', 'var(--ink)', 'var(--line)')}>{busy === f.ip ? 'Printing…' : 'Print a slip'}</button>
                 <span style={{ flex:1 }} />
-                {u ? <span style={{ fontSize:13, fontWeight:800, color:'#15803D' }}>✓ {u.station_no != null && st.list.length > 1 ? stationName(st, u.station_no) + ' · ' : ''}{u.name}</span>
-                  : st.list.map(s => <button key={s.no} data-testid={'add-' + f.ip + '-' + s.no} disabled={busy === 'add'} onClick={() => add([f.ip], s.no)} style={btn('#0F766E', '#fff')}>+ {st.list.length > 1 ? s.name : 'Add'}</button>)}
+                {u && <span style={{ fontSize:13, fontWeight:800, color:'#15803D' }}>✓ {u.name}</span>}
+                {!u && lost.map(p => <button key={p.id} data-testid={'same-' + f.ip} disabled={busy === 'add'} onClick={() => sameOne(p, f.ip)} title={p.name + ' did not answer at ' + p.printer_ip} style={btn('#FFFBEB', '#92400E', '#D97706')}>This is {p.name}</button>)}
+                {st.list.length > 1 ? st.list.map(s => {
+                  const here = u?.station_no === s.no
+                  return <button key={s.no} data-testid={'add-' + f.ip + '-' + s.no} aria-pressed={here} disabled={busy === 'add' || here} onClick={() => (u ? move(u, s.no) : add([f.ip], s.no))} style={seg(here)}>{here ? '✓ ' : ''}{s.name}</button>
+                }) : !u && <button data-testid={'add-' + f.ip + '-' + st.list[0].no} disabled={busy === 'add'} onClick={() => add([f.ip], st.list[0].no)} style={btn('#0F766E', '#fff')}>+ Add</button>}
               </div>
             )
           })}
-          {free.length > 1 && (
+          {free.length > 0 && lost.length > 0 && <div data-testid="lost" style={{ ...small, color:'#92400E', fontWeight:700, borderTop:'1px solid var(--line)', paddingTop:8 }}>
+            {lost.map(p => p.name + ' (' + hostOf(p.printer_ip) + ')').join(' and ')} did not answer. If a printer above is {lost.length === 1 ? 'it' : 'one of them'} with a new address, tap “This is …”.</div>}
+          {free.length > 1 && st.list.length === 1 && (
             <div style={{ display:'flex', gap:8, flexWrap:'wrap', borderTop:'1px solid var(--line)', paddingTop:9 }}>
-              {st.list.map(s => <button key={s.no} data-testid={'add-all-' + s.no} disabled={busy === 'add'} onClick={() => add(free.map(f => f.ip), s.no)} style={btn('#0F766E', '#fff')}>
-                + Add all {free.length} {st.list.length > 1 ? 'to ' + s.name : ''}</button>)}
+              <button data-testid={'add-all-' + st.list[0].no} disabled={busy === 'add'} onClick={() => add(free.map(f => f.ip), st.list[0].no)} style={btn('#0F766E', '#fff')}>+ Add all {free.length}</button>
             </div>
           )}
         </div>
@@ -155,6 +199,12 @@ export default function NetPrinters({ eventId, st, printers, desks, windows, add
       {hasNet && !st.virtual && <NetPrintLine eventId={eventId} />}
       <div style={{ ...small, fontSize:12, marginTop:9 }}>
         For Epson printers with LAN or Wi-Fi (TM-m30III and similar).{' '}
+        {typed == null ? <><button data-testid="type-ip" onClick={() => { setTyped(''); setNote(null) }} style={{ border:'none', background:'none', padding:0, color:'#1D4ED8', fontWeight:800, fontSize:12, cursor:'pointer' }}>Type an address</button>{' · '}</>
+          : <span style={{ display:'inline-flex', gap:6, alignItems:'center', margin:'0 8px' }}>
+              <input autoFocus aria-label="Address of the printer" value={typed} placeholder="192.168.10.201" onChange={e => setTyped(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') check() }}
+                style={{ border:'1.5px solid var(--line)', borderRadius:9, padding:'6px 9px', fontSize:13.5, width:150 }} />
+              <button data-testid="type-ok" onClick={check} disabled={busy === 'type'} style={btn('var(--ink)', '#fff')}>{busy === 'type' ? 'Checking…' : 'Check'}</button>
+              <button onClick={() => setTyped(null)} aria-label="Close" style={btn('#F1F5F9', '#475569')}>✕</button></span>}
         <button onClick={() => setHub(h => !h)} style={{ border:'none', background:'none', padding:0, color:'#1D4ED8', fontWeight:800, fontSize:12, cursor:'pointer' }}>{hub ? 'Hide' : 'Another make?'}</button>
       </div>
       {hub && <div style={{ ...small, marginTop:4 }}>

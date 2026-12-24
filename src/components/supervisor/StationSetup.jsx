@@ -3,8 +3,9 @@ import { supabase } from '../../lib/supabase'
 import { printKotWindow, kotAsOrder } from '../../lib/kotSlip'
 import { StationLaptop } from './StationPrint'
 import NetPrinters from './NetPrinters'
+import { StationLogins } from './StationHome'
 import { stationName, isUsb, prints, setCourse, setCat, menuUnits, printsFromOldSetup, tellStations, useStationDesks, usePrinterWindows, windowsMissing,
-  shareOut, virtualOn, virtualUrl, setVirtual, MAX_STATIONS, MAX_PRINTERS } from '../../lib/stations'
+  shareOut, virtualOn, virtualUrl, setVirtual, makeStationLogins, dropStationLogins, MAX_STATIONS, MAX_PRINTERS } from '../../lib/stations'
 
 /* Control > KOT printing > Operating stations (guest and captain events).
 
@@ -25,6 +26,7 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
   const [open, setOpen] = useState({})     // course -> its categories shown
   const [tests, setTests] = useState({})
   const [now, setNow] = useState(() => Date.now())
+  const [logins, setLogins] = useState(0)  // read the station logins again
   const alive = useRef(true)
   useEffect(() => { alive.current = true; const t = setInterval(() => setNow(Date.now()), 10000); return () => { alive.current = false; clearInterval(t) } }, [])
   const desks = useStationDesks(ev.id, !!st)
@@ -88,12 +90,17 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
       if (!(await saveStations({ ...st, list: st.list.slice(0, n) }))) return
       const ids = list.filter(p => gone.some(s => s.no === p.station_no)).map(p => p.id)
       if (ids.length) await supabase.from('kitchens').delete().in('id', ids)
+      await dropStationLogins(ev.id, gone.map(s => s.no)); setLogins(x => x + 1)
       await reload(); changed()
       return
     }
     const add = Array.from({ length: n - have }, (_, i) => newStation(have + i + 1))
     if (!(await saveStations({ ...st, list: [...st.list, ...add] }))) return
     for (const s of add) if (!at(s.no).length) await insertPrinter(s.no, s.name + ' printer')
+    // each station gets its own login (Station 1 / its PIN)
+    const le = await makeStationLogins(ev.id, [...st.list, ...add].map(s => s.no))
+    if (le) setMsg('The station logins were not made: ' + le)
+    setLogins(x => x + 1)
     await reload(); changed()
   }
   async function removePrinter(p) {
@@ -204,7 +211,7 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
       <div style={box}>
         <div style={{ display:'flex', alignItems:'center', gap:12, flexWrap:'wrap' }}>
           <div style={{ flex:1, minWidth:220 }}>
-            <div style={{ fontWeight:900, fontSize:15 }}>Operating stations</div>
+            <div style={{ fontWeight:900, fontSize:15 }}>1 · Operating stations</div>
             <div style={{ display:'flex', alignItems:'center', gap:6, marginTop:8, flexWrap:'wrap' }}>
               <span style={{ fontSize:13, fontWeight:800 }}>How many</span>
               {Array.from({ length: MAX_STATIONS }, (_, i) => i + 1).map(n => (
@@ -236,7 +243,7 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
         {msg && <div style={{ marginTop:8, fontSize:12.5, color:'#B91C1C', fontWeight:700 }}>{msg}</div>}
       </div>
 
-      <NetPrinters eventId={ev.id} st={st} printers={list} desks={desks} windows={windows} savePrinter={savePrinter}
+      <NetPrinters eventId={ev.id} st={st} printers={list} desks={desks} windows={windows} savePrinter={savePrinter} dropPrinter={async p => { const { error } = await supabase.from('kitchens').delete().eq('id', p.id); if (error) setMsg('Not removed: ' + error.message) }}
         addPrinter={(no, n, ip) => insertPrinter(no, (st.list.length > 1 ? stationName(st, no) + ' printer ' : 'Printer ') + n, [], ip)}
         onAdded={async () => { await reload(); changed() }} />
 
@@ -313,14 +320,15 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
                     {usb.length} USB printers on one laptop: open a printer window for {missing.map(p => p.name).join(' and ')}. On {s.name}’s laptop: “7 Second USB Printer” (Offline Kit) or “SmartServe Station Desk”. Until then these KOTs come out on its main printer.</div>
                 : <div data-testid={'windows-' + s.no} style={{ marginTop:8, fontSize:12.5, color:'#15803D', fontWeight:700 }}>All {usb.length} USB printers are covered ✓</div>)}
               {ps.length < MAX_PRINTERS && <button data-testid={'add-printer-' + s.no} onClick={async () => { await insertPrinter(s.no, (st.list.length > 1 ? s.name + ' printer ' : 'Printer ') + (ps.length + 1), ps.length ? [] : null); await reload(); changed() }}
-                style={{ marginTop:10, border:'1.5px dashed var(--line)', background:'var(--bg)', borderRadius:10, padding:'7px 13px', fontSize:12.5, fontWeight:800, cursor:'pointer' }}>+ Add printer</button>}
+                style={{ marginTop:10, border:'1.5px dashed var(--line)', background:'var(--bg)', borderRadius:10, padding:'7px 13px', fontSize:12.5, fontWeight:800, cursor:'pointer' }}>+ USB printer</button>}
 
               {ownWindow && !virtual && usb.length === 1 && <div style={{ marginTop:8, fontSize:12.5, color:'#15803D', fontWeight:700 }}>Prints in its own window ✓ The desk stays free.</div>}
               {usb.length > 0 && !virtual && !ownWindow && (
                 <div style={{ borderTop:'1px solid var(--line)', marginTop:10, paddingTop:10 }}>
                   <StationLaptop eventId={ev.id} no={s.no} name={s.name} desk={desks.find(d => d.station === s.no) || null} small />
                   {!desks.some(d => d.station === s.no) && <div style={{ ...small, fontSize:12, marginTop:5, ...(s.auto ? { color:'#B91C1C', fontWeight:700 } : {}) }}>
-                    {s.auto ? 'Needed for auto-print: ' : 'Not chosen yet: slips print where the waiter is assigned. '}On {s.name}’s own laptop, open Live Orders{st.list.length > 1 ? ', tap ' + s.name : ''} and tap this button.</div>}
+                    {st.list.length > 1 ? 'No laptop prints it yet. Sign in on ' + s.name + '’s laptop with its login (below): it then prints by itself.'
+                      : (s.auto ? 'Needed for auto-print: ' : 'Not chosen yet: slips print where the waiter is assigned. ') + 'On ' + s.name + '’s own laptop, open Live Orders and tap this button.'}</div>}
                   {s.auto && usb.length === 1 && <div style={{ ...small, fontSize:12, marginTop:5 }}>Better: give this printer its own small window (“7 Second USB Printer” or “SmartServe Station Desk”), so that no tap on the desk is lost while a slip prints.</div>}
                 </div>
               )}
@@ -331,7 +339,7 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
 
       <div style={box} data-testid="what-prints-where">
         <div style={{ display:'flex', alignItems:'baseline', gap:8, marginBottom:8, flexWrap:'wrap' }}>
-          <span style={{ fontWeight:900, fontSize:15 }}>What prints where</span>
+          <span style={{ fontWeight:900, fontSize:15 }}>3 · What prints where</span>
           <span style={small}>Tick a course, or open it (▸) and tick only some categories. The same item ticked at two places goes one by one.</span>
           {cols.length > 1 && units.length > 0 && <span style={{ display:'flex', gap:6, marginLeft:'auto', flexWrap:'wrap' }}>
             <button data-testid="share-out" onClick={() => shareAll(false)} style={{ ...chip(false), padding:'5px 12px', fontSize:12.5 }}>Share out the courses</button>
@@ -396,6 +404,8 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
         </div>
         <div style={{ ...small, fontSize:12, marginTop:8 }}>Changes apply to new KOTs at once, on every tablet and desk. A KOT already here can be sent to another station from its card on Live Orders (⋯).</div>
       </div>
+
+      {st.list.length > 1 && <StationLogins ev={ev} st={st} tick={logins} style={box} />}
     </div>
   )
 }

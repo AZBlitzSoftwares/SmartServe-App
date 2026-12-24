@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { supabase } from './supabase'
 import { getDeviceId } from './deviceId'
-import { stationLabel, stationStatus, setStation, stationEventId } from './printStation'
+import { stationLabel, stationStatus, setStation, stationEventId, onStationChange } from './printStation'
 import { stationsOn } from './stationsOn'
 
 /* Operating stations (db/2026-12-24_operating_stations.sql), guest and captain events.
@@ -180,7 +180,8 @@ export function useNetPrinting(eventId, on) {
     }
     load()
     const t = setInterval(load, 4000)
-    return () => { stop = true; clearInterval(t) }
+    const off = onStationChange(load)
+    return () => { stop = true; clearInterval(t); off() }
   }, [eventId, on])
   return on ? v : null
 }
@@ -195,6 +196,53 @@ export function savePickedStation(eventId, no) {
   try { localStorage.setItem(PICK + eventId, String(no || 0)) } catch { /* private mode */ }
 }
 
+/* ---- which station a laptop belongs to (components/supervisor/StationHome) ---- */
+
+export const stationRole = no => 'station_' + no
+export const stationOfRole = role => { const m = /^station_([1-9])$/.exec(role || ''); return m ? Number(m[1]) : 0 }
+const HOME = 'ss_home_station:'
+// null = not asked yet on this laptop, 0 = main desk, else the station
+export function homeStation(eventId) {
+  try { const v = localStorage.getItem(HOME + eventId); return v == null ? null : parseInt(v, 10) || 0 } catch { return null }
+}
+export function saveHomeStation(eventId, no) {
+  try { localStorage.setItem(HOME + eventId, String(no || 0)) } catch { /* private mode */ }
+}
+export const touchOnly = () => /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
+const DESK_OFF = 'ss_station_print_off:'
+/* The laptop of a station with a USB printer prints it by itself, unless another laptop was
+   chosen before, it was stopped here by hand, or this is a tablet or phone. */
+export async function printHomeByItself(eventId, no) {
+  if (touchOnly()) return
+  try { if (localStorage.getItem('ss_autoprint') === 'off' || localStorage.getItem(DESK_OFF + eventId + ':' + no)) return } catch { /* private mode */ }
+  const d = await stationDesks(eventId)
+  if (d && !d.some(x => x.station === no)) await takeStation(eventId, no)
+}
+
+// Pause: new KOTs go to the other stations. Read again first: another desk may have changed the stations.
+export async function pauseStation(eventId, no, paused) {
+  const { data, error } = await supabase.from('events').select('stations').eq('id', eventId).single()
+  if (error || !data?.stations) return error?.message || 'try again'
+  const next = { ...data.stations, list: data.stations.list.map(s => (s.no === no ? { ...s, paused } : s)) }
+  const r = await supabase.from('events').update({ stations: next }).eq('id', eventId)
+  if (r.error) return r.error.message
+  tellStations(eventId, next)
+  return ''
+}
+
+// The stations' own logins: rows in supervisors with role station_1 … station_4
+const newPin = () => String(1000 + Math.floor(Math.random() * 9000))
+export async function makeStationLogins(eventId, nos) {
+  const { data, error } = await supabase.from('supervisors').select('id,role').eq('event_id', eventId).like('role', 'station_%').eq('is_active', true)
+  if (error) return error.message
+  const have = new Set((data || []).map(r => r.role))
+  const rows = nos.filter(n => !have.has(stationRole(n))).map(n => ({ event_id: eventId, name: 'Station ' + n, pin: newPin(), role: stationRole(n), is_active: true }))
+  if (!rows.length) return ''
+  const r = await supabase.from('supervisors').insert(rows)
+  return r.error ? r.error.message : ''
+}
+export const dropStationLogins = (eventId, nos) => supabase.from('supervisors').delete().eq('event_id', eventId).in('role', nos.map(stationRole))
+
 /* ---- the laptop that prints a station's USB slips --------------------------- */
 
 const DESKS = 'ss-station-desks-changed'
@@ -207,10 +255,11 @@ export async function stationDesks(eventId) {
 }
 export async function takeStation(eventId, no, pin = null) {
   const { data, error } = await supabase.rpc('ss_station_take', { p_event: eventId, p_station: no, p_device: getDeviceId(), p_label: stationLabel(), p_pin: pin })
-  if (!error && data?.ok) tellDesks()
+  if (!error && data?.ok) { try { localStorage.removeItem(DESK_OFF + eventId + ':' + no) } catch { /* private mode */ } tellDesks() }
   return error ? { ok: false, error: error.message } : data
 }
 export async function releaseStation(eventId, no) {
+  try { localStorage.setItem(DESK_OFF + eventId + ':' + no, '1') } catch { /* private mode */ }
   const { error } = await supabase.rpc('ss_station_release', { p_event: eventId, p_station: no, p_device: getDeviceId() })
   tellDesks()
   return !error

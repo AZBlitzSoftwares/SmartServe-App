@@ -155,7 +155,8 @@ Set in Control > KOT printing > Operating stations, best before Prepare Event.
 - The laptops of the other stations need no kit, only Chrome and one file from the kit's folder
   "For Station 2, 3, 4 laptops": **SmartServe Station Desk**. It asks for the KOT printer once and opens the desk
   of the Station 1 laptop (`http://192.168.10.100:8080`, or the address typed there).
-- On each of them once: Live Orders > tap its station > "Print Station 2 on this laptop".
+- On each of them: sign in with the login of its station (Control > KOT printing > Station logins). It opens on its own
+  KOTs only, and a laptop with a USB printer prints them by itself. The event's usual desk login asks once which station.
 - Printers at one station, in any mix:
   - by network (LAN cable or Wi-Fi): Control > KOT printing > Network printers > **Find printers** > add them. The desk
     window on Station 1's laptop prints them all by itself (Epson printers); keep that desk open. Other makes: type
