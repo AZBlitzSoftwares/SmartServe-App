@@ -15,6 +15,8 @@ const WaiterApp = lazyPage(() => import('./pages/WaiterApp'), 'waiter')
 const KitchenDisplay = lazyPage(() => import('./maestro/KitchenDisplay'), 'kitchen')
 // Smart Serve Maestro: the five virtual printers in the cloud (demos and training).
 const VirtualPrinters = lazyPage(() => import('./maestro/VirtualPrinters'), 'printers')
+// The window of a second USB printer on a station's laptop (operating stations).
+const PrinterWindow = lazyPage(() => import('./pages/PrinterWindow'), 'printer')
 
 function PageLoading() {
   return (
@@ -61,6 +63,7 @@ function App() {
             {/* Kitchen barkers, on the big screen at the pass. Maestro events only. */}
             <Route path="/kitchen" element={<KitchenDisplay />} />
             <Route path="/printers" element={<VirtualPrinters />} />
+            <Route path="/printer" element={<PrinterWindow />} />
             <Route path="/*" element={<GuestApp />} />
           </Routes>
         </Suspense>

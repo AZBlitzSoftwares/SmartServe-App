@@ -1,6 +1,6 @@
 -- Undo db/2026-12-24_operating_stations.sql: puts the five functions back exactly as
 -- they were before it ran, and turns stations off in every event. Columns and the
--- station_desks table stay (unused). KOTs waiting for a station laptop go back to
+-- station_desks / printer_windows tables stay (unused). KOTs waiting for a station laptop go back to
 -- "assign a waiter". Safe to run twice.
 do $$
 declare r record;

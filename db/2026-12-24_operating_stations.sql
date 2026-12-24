@@ -11,7 +11,8 @@
 --     without a waiter; the desk only taps Delivered. Stations without it
 --     print when the desk assigns the waiter, as today;
 --   * a printer with an address prints through the Print Hub; one without an
---     address is the USB printer of the station's own laptop.
+--     address is the USB printer of the station's own laptop. A second (third) USB
+--     printer on that laptop has a small browser window of its own (/printer).
 --
 -- Events that do not turn this on (events.stations is null) work exactly as
 -- before; Maestro and multi-kitchen events are not touched.
@@ -73,6 +74,20 @@ create table if not exists station_desks (
 );
 alter table station_desks enable row level security;
 
+-- A browser prints on one printer only, so the second (third) USB printer of a laptop
+-- gets its own small window (/printer). It asks for the slips of that one printer.
+-- Same rules as station_desks: one server's, never copied, through functions only.
+create table if not exists printer_windows (
+  kitchen_id uuid primary key references kitchens(id) on delete cascade,
+  event_id   uuid not null references events(id) on delete cascade,
+  device     text not null,
+  label      text,          -- the laptop
+  printer    text,          -- the printer's name on that laptop
+  taken_at   timestamptz not null default now(),
+  seen_at    timestamptz not null default now()
+);
+alter table printer_windows enable row level security;
+
 -- ---------------------------------------------------------------------
 -- 2. Helpers
 -- ---------------------------------------------------------------------
@@ -113,6 +128,14 @@ returns boolean language sql stable security definer set search_path = public as
   select coalesce((select nullif(btrim(coalesce(kt.printer_ip, '')), '') is not null
                        or nullif(btrim(coalesce(kt.cloud_print_id, '')), '') is not null
                      from kitchens kt where kt.id = p_kitchen and kt.is_active), false)
+$$;
+
+-- Which browser prints a USB printer's slips: the printer's own window while it is open
+-- (heard from in the last 20 seconds), else the station's laptop. So a closed window
+-- never stops a KOT: it comes out on the laptop's main printer.
+create or replace function ss_printer_window(p_kitchen uuid)
+returns text language sql stable security definer set search_path = public as $$
+  select w.device from printer_windows w where w.kitchen_id = p_kitchen and w.seen_at > now() - interval '20 seconds'
 $$;
 
 -- ---------------------------------------------------------------------
@@ -357,7 +380,10 @@ begin
 
   v_hub := ss_has_address(k.kitchen_id);
   if not v_hub and k.station_no is not null then
-    select d.device into v_desk from station_desks d where d.event_id = k.event_id and d.station_no = k.station_no;
+    v_desk := ss_printer_window(k.kitchen_id);
+    if v_desk is null then
+      select d.device into v_desk from station_desks d where d.event_id = k.event_id and d.station_no = k.station_no;
+    end if;
   end if;
   v_print := case when v_hub then 'hub' when v_desk is not null and v_desk is distinct from p_device then 'station' else 'desk' end;
 
@@ -390,9 +416,12 @@ begin
     return 'hub';
   end if;
   if k.station_no is not null and p_device is not null then
-    -- the station's own laptop, if it is there; else on this device
-    select d.device into v_desk from station_desks d
-     where d.event_id = k.event_id and d.station_no = k.station_no and d.seen_at > now() - interval '90 seconds';
+    -- the printer's own window or the station's own laptop, if it is there; else on this device
+    v_desk := ss_printer_window(k.kitchen_id);
+    if v_desk is null then
+      select d.device into v_desk from station_desks d
+       where d.event_id = k.event_id and d.station_no = k.station_no and d.seen_at > now() - interval '90 seconds';
+    end if;
     if v_desk is not null and v_desk <> p_device then
       update kots set print_status = 'station', last_error = null where id = p_kot_id;
       return 'station';
@@ -441,7 +470,10 @@ begin
    order by ss_prints(kt.prints, v_course, coalesce(k.items->0->>'cat', k.category_name)) desc, kt.sort_order, kt.created_at, kt.id limit 1;
 
   v_hub := ss_has_address(v_kit);
-  select d.device into v_desk from station_desks d where d.event_id = k.event_id and d.station_no = p_station;
+  v_desk := ss_printer_window(v_kit);
+  if v_desk is null then
+    select d.device into v_desk from station_desks d where d.event_id = k.event_id and d.station_no = p_station;
+  end if;
   v_auto := coalesce((ss_station_cfg(v_cfg, p_station)->>'auto')::boolean, false) and not v_autoas;
 
   if k.waiter_id is null and k.auto_at is null and k.print_status = 'held' and not v_auto then
@@ -512,6 +544,8 @@ begin
      where k.event_id = p_event and k.print_status = 'station' and k.status = 'open' and k.kind in ('order', 'test')
        and exists (select 1 from station_desks d
                     where d.event_id = p_event and d.device = p_device and d.station_no = coalesce(k.station_no, 1))
+       -- a printer with its own window open: that window prints it
+       and coalesce(ss_printer_window(k.kitchen_id), p_device) = p_device
      order by k.created_at, k.kot_no
      limit greatest(1, least(coalesce(p_limit, 10), 30))
      for update skip locked
@@ -530,6 +564,71 @@ returns void language sql security definer set search_path = public as $$
   update kots set print_status = 'station', printed_at = null
    where event_id = p_event and id = any(p_ids) and print_status = 'desk' and print_claimed_by = p_device and status = 'open'
 $$;
+
+-- ---------------------------------------------------------------------
+-- 7b. The window of a second USB printer (/printer)
+-- ---------------------------------------------------------------------
+create or replace function ss_printer_windows(p_event uuid)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('kitchen', w.kitchen_id, 'device', w.device, 'label', w.label, 'printer', w.printer,
+           'silent', greatest(0, extract(epoch from now() - w.seen_at))::int) order by k.station_no, k.sort_order), '[]'::jsonb)
+    from printer_windows w join kitchens k on k.id = w.kitchen_id where w.event_id = p_event
+$$;
+
+-- "This window prints Printer 2". From a window that is open elsewhere: with a PIN, as above.
+create or replace function ss_printer_take(p_kitchen uuid, p_device text, p_label text default null, p_printer text default null, p_pin text default null)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare w printer_windows; v_ev uuid;
+begin
+  select event_id into v_ev from kitchens where id = p_kitchen and is_active and station_no is not null;
+  if v_ev is null or nullif(btrim(coalesce(p_device, '')), '') is null then return jsonb_build_object('ok', false, 'reason', 'BAD_REQUEST'); end if;
+  select * into w from printer_windows where kitchen_id = p_kitchen for update;
+  if w.device is not null and w.device <> p_device and w.seen_at > now() - interval '20 seconds' then
+    if nullif(btrim(coalesce(p_pin, '')), '') is null then
+      return jsonb_build_object('ok', false, 'reason', 'PIN', 'label', w.label);
+    end if;
+    if not exists (select 1 from supervisors s where s.event_id = v_ev and s.pin = btrim(p_pin) and s.is_active)
+       and not exists (select 1 from admins a where a.pin = btrim(p_pin) and a.is_active) then
+      return jsonb_build_object('ok', false, 'reason', 'BAD_PIN', 'label', w.label);
+    end if;
+  end if;
+  -- one window prints on one printer: it lets go of any other
+  delete from printer_windows where event_id = v_ev and device = p_device and kitchen_id <> p_kitchen;
+  insert into printer_windows (kitchen_id, event_id, device, label, printer) values (p_kitchen, v_ev, p_device, left(p_label, 60), left(p_printer, 80))
+  on conflict (kitchen_id) do update
+     set device = excluded.device, label = excluded.label, printer = excluded.printer, taken_at = now(), seen_at = now();
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function ss_printer_release(p_kitchen uuid, p_device text)
+returns void language sql security definer set search_path = public as $$
+  delete from printer_windows where kitchen_id = p_kitchen and device = p_device
+$$;
+
+-- The window asks for its printer's slips; each is handed out once.
+-- {"mine": false} = another window has this printer now, or it was removed.
+create or replace function ss_printer_claim(p_kitchen uuid, p_device text, p_limit int default 5)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v jsonb;
+begin
+  update printer_windows set seen_at = now() where kitchen_id = p_kitchen and device = p_device and seen_at < now() - interval '3 seconds';
+  if not exists (select 1 from printer_windows where kitchen_id = p_kitchen and device = p_device) then
+    return jsonb_build_object('mine', false, 'kots', '[]'::jsonb);
+  end if;
+  with picked as (
+    select k.id from kots k
+     where k.kitchen_id = p_kitchen and k.print_status = 'station' and k.status = 'open' and k.kind in ('order', 'test')
+     order by k.created_at, k.kot_no
+     limit greatest(1, least(coalesce(p_limit, 5), 30))
+     for update skip locked
+  ), upd as (
+    update kots k set print_status = 'desk', printed_at = now(), print_claimed_by = p_device, print_claimed_at = now(), last_error = null
+      from picked where k.id = picked.id
+    returning k.*
+  )
+  select coalesce(jsonb_agg(to_jsonb(u) order by u.created_at, u.kot_no), '[]'::jsonb) into v from upd u;
+  return jsonb_build_object('mine', true, 'kots', v);
+end $$;
 
 -- ---------------------------------------------------------------------
 -- 8. Cancel some dishes: the same functions as 2026-12-01_item_cancel.sql; a KOT that
@@ -763,6 +862,10 @@ grant execute on function ss_station_take(uuid, int, text, text, text)        to
 grant execute on function ss_station_release(uuid, int, text)                 to anon, authenticated;
 grant execute on function ss_station_claim(uuid, text, int)                   to anon, authenticated;
 grant execute on function ss_station_unclaim(uuid, text, uuid[])              to anon, authenticated;
+grant execute on function ss_printer_windows(uuid)                            to anon, authenticated;
+grant execute on function ss_printer_take(uuid, text, text, text, text)       to anon, authenticated;
+grant execute on function ss_printer_release(uuid, text)                      to anon, authenticated;
+grant execute on function ss_printer_claim(uuid, text, int)                   to anon, authenticated;
 grant execute on function ss_order_lines(uuid)                                to anon, authenticated;
 grant execute on function ss_cancel_items(uuid, jsonb, text, uuid)            to anon, authenticated;
 
@@ -775,4 +878,5 @@ select 'Operating stations' as change,
              and to_regprocedure('ss_kot_assign(uuid, uuid, text, boolean)') is not null
              and to_regprocedure('ss_kot_assign(uuid, uuid)') is null
              and to_regprocedure('ss_station_claim(uuid, text, int)') is not null
+             and to_regprocedure('ss_printer_claim(uuid, text, int)') is not null
             then 'OK' else 'NOT APPLIED' end as status;

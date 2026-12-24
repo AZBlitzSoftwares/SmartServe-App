@@ -9,7 +9,10 @@
 
    opts.quiet: no alert when the browser blocks the print window (the automatic
    assignment runs without anyone at the screen; it shows the problem itself).
-   Returns false when the window was blocked, true otherwise. */
+   Returns false when the window was blocked, true otherwise.
+
+   opts.win / opts.done: print from this window (a frame of the page, printKotHere)
+   instead of a pop-up; done() is called once the slip is sent. */
 // Text typed on a tablet (a dish note) goes into the slip's HTML: shown as text, never as markup
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 
@@ -54,7 +57,7 @@ export function printKotWindow(order, isHelp, eventName, opts = {}) {
   const timeStr = d.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',hour12:true})
 
   // Epson TM-m30III — 58mm printable area, 4mm margins each side
-  const w = window.open('','_blank','width=400,height=600')
+  const w = opts.win || window.open('','_blank','width=400,height=600')
   // A blocked popup returns null, and the next line would throw with no
   // sign to the supervisor - the waiter gets assigned and nothing prints.
   if (!w) {
@@ -334,7 +337,7 @@ ${waiterSmall
 </body>
 </html>`)
   w.document.close()
-  w.focus()
+  if (!opts.win) w.focus()
   // Print as soon as the slip is laid out (it has no pictures or web fonts, so
   // that is a few milliseconds), not after a fixed half second. 500 ms stays
   // as the latest it can be, as before. Closing straight after print() is safe:
@@ -344,6 +347,7 @@ ${waiterSmall
     if (printed) return
     printed = true
     try { w.print() } catch { /* window already closed */ }
+    if (opts.win) { opts.done?.(); return }
     try { w.close() } catch { /* already closed */ }
   }
   try {
@@ -352,6 +356,20 @@ ${waiterSmall
   } catch { /* fall back to the timer below */ }
   setTimeout(go, 500)
   return true
+}
+
+/* The same slip without a pop-up: from a hidden frame of this page, so nothing jumps in
+   front of the desk. For the window of a second USB printer (pages/PrinterWindow).
+   Resolves once the slip is sent to the printer. */
+export function printKotHere(order, eventName) {
+  return new Promise(resolve => {
+    const f = document.createElement('iframe')
+    f.setAttribute('aria-hidden', 'true')
+    f.style.cssText = 'position:fixed;left:-1000px;top:0;width:400px;height:600px;border:0'
+    document.body.appendChild(f)
+    const done = () => { setTimeout(() => f.remove(), 1000); resolve(true) }
+    try { printKotWindow(order, false, eventName, { quiet: true, win: f.contentWindow, done }) } catch { f.remove(); resolve(false) }
+  })
 }
 
 /* A category KOT row (kots table) reshaped into what printKotWindow reads. */

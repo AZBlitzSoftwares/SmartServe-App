@@ -19,6 +19,7 @@ Use the launchers in this folder (double-click). Mac: the `.command` files. Wind
 | **Start Print Hub (Local)** | Plan B: the Print Hub, printing from the laptop |
 | **Upload to Cloud** | After the event, with internet |
 | **Open Desk** | The Control Desk in its own Chrome window that prints KOTs without the print dialog (see "Printing from the desk") |
+| **Second USB Printer** | A small window that prints on another USB printer of this laptop (see "Operating stations") |
 
 ---
 
@@ -37,6 +38,7 @@ cloud's address and its public key. Unzip it and follow `READ ME FIRST.txt`:
 | **4 Start Print Hub** | Plan B: prints the KOTs from the laptop |
 | **5 Upload to Cloud** | After the event, with internet |
 | **6 Open Desk** | The Control Desk in its own Chrome window: KOTs print by themselves on the laptop's default printer, no print dialog. The laptop's desk while the Local Server runs (Start Local Server opens it by itself), otherwise the cloud desk |
+| **7 Second USB Printer** | A small window that prints on a second (third) USB printer of this laptop (see "Operating stations") |
 
 - One laptop can carry several events of the same day (type `1,2` in Prepare Event). Events at
   different venues: one laptop per venue. Never two laptops for the same event.
@@ -150,11 +152,18 @@ should match. A screen that is missing still works (it asks every 1.5 s instead)
 Set in Control > KOT printing > Operating stations, best before Prepare Event.
 
 - Only Station 1's laptop runs the server (and the Print Hub). Never start a second Local Server.
-- The laptops of the other stations need no kit. They open `http://<Station 1 laptop>:8080/supervisor` in Chrome
-  started with `--kiosk-printing --disable-popup-blocking` and their own `--user-data-dir`, with the KOT printer
-  as the computer's default printer.
+- The laptops of the other stations need no kit, only Chrome and one file from the kit's folder
+  "For Station 2, 3, 4 laptops": **SmartServe Station Desk**. It asks for the KOT printer once and opens the desk
+  of the Station 1 laptop (`http://192.168.10.100:8080`, or the address typed there).
 - On each of them once: Live Orders > tap its station > "Print Station 2 on this laptop".
-- One USB printer per laptop. More printers at the same station: by network (LAN cable or Wi-Fi) through the Print Hub.
+- Printers at one station, in any mix:
+  - by network (LAN cable or Wi-Fi): give the address in Control; the Print Hub on Station 1's laptop prints them;
+  - by USB: the desk window prints on the first one. Each further one gets a small window of its own:
+    **7 Second USB Printer** on Station 1's laptop, or "second USB printer" in SmartServe Station Desk on the others.
+    In that window tap which KOT printer it is, then Test print. It may stay behind other windows.
+    If it is closed, its KOTs come out on the desk window's printer after about 20 seconds.
+- Chrome remembers the first printer a window printed on, even if the computer's default printer is changed later.
+  To change the desk window's printer: 7 Second USB Printer, then D and the number (or "C" in SmartServe Station Desk).
 - A tablet can show a station and tap Delivered; it needs no printer.
 
 ## The day before (with internet)

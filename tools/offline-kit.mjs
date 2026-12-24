@@ -107,6 +107,7 @@ const LAUNCHERS = [
   ['4 Start Print Hub', 'Start Print Hub (Local)'],
   ['5 Upload to Cloud', 'Upload to Cloud'],
   ['6 Open Desk', 'Open Desk'],
+  ['7 Second USB Printer', 'Second USB Printer'],
 ]
 function launcher(src, ext) {
   let s = read('localmode', `${src}.${ext}`).toString('utf8')
@@ -210,9 +211,10 @@ ${mac
    window the print dialog comes back.
  - "6 Open Desk" without the Local Server opens the cloud desk the same way:
    use it on normal days too. Closed the desk window? "6 Open Desk" again.
- - That window prints to ONE printer (the default). A second counter with
-   its own printer needs its own laptop and desk window, or network
-   printers with "4 Start Print Hub".
+ - That window prints to ONE printer. A second USB printer on this laptop
+   (Control > KOT printing > Operating stations): "7 Second USB Printer"
+   opens a small window for it. Tap which KOT printer it is, Test print,
+   and keep that window open. Network printers: "4 Start Print Hub".
  - Network printers for several kitchens (Maestro, multi-kitchen): the
    Print Hub, not the desk window.
 
@@ -238,6 +240,12 @@ function kitEntries(os) {
   const add = (name, data, exec = false) => entries.push({ name: `${KIT}/${name}`, data: Buffer.isBuffer(data) ? data : Buffer.from(data), exec })
   add('READ ME FIRST.txt', readMe(os))
   for (const [name, src] of LAUNCHERS) add(`${name}.${ext}`, launcher(src, ext), ext === 'command')
+  // the laptops of Station 2, 3 and 4 need only this one file (and Chrome)
+  for (const e of ['bat', 'command']) {
+    const f = `SmartServe Station Desk.${e}`
+    const t = read('localmode', 'station', f).toString('utf8')
+    add(`For Station 2, 3, 4 laptops/${e === 'bat' ? 'Windows' : 'Mac'}/${f}`, e === 'bat' ? crlf(t) : t.replace(/\r\n/g, '\n'), e === 'command')
+  }
   // the built app (without these downloads)
   for (const f of walk(DIST, DIST, (rel) => rel === 'downloads' || rel.startsWith('downloads/'))) add(`files/dist/${f}`, fs.readFileSync(path.join(DIST, f)))
   // database updates (dated files only - never the demo files)

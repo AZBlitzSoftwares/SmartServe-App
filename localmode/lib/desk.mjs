@@ -27,7 +27,8 @@ const FLAGS = [
   '--disable-popup-blocking',                    // the KOT opens in a small window, then prints
   '--autoplay-policy=no-user-gesture-required',  // the new-order sound
   '--no-first-run', '--no-default-browser-check', '--hide-crash-restore-bubble',
-  '--start-maximized',
+  // covered by another window it still prints at once (operating stations)
+  '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
 ]
 
 // Outside the kit folder: a new kit download keeps the desk's sign-in, and
@@ -59,14 +60,15 @@ export function findDeskBrowser(cfg) {
 }
 
 /** Open url in the desk's browser. { ok, browser, url } or { ok: false, reason }. */
-export function openDesk(url, cfg) {
+export const openDesk = (url, cfg) => openBrowser(url, cfg, deskProfileDir(), ['--start-maximized'])
+
+export function openBrowser(url, cfg, dir, more = []) {
   const b = findDeskBrowser(cfg)
   if (!b) {
     return { ok: false, reason: `Google Chrome is not on this laptop (nor Microsoft Edge). Install Chrome from google.com/chrome, then double-click "${LAUNCHER.desk}".` }
   }
-  const dir = deskProfileDir()
   try { fs.mkdirSync(dir, { recursive: true }) } catch { /* the browser makes it */ }
-  const args = [`--user-data-dir=${dir}`, ...FLAGS, `--app=${url}`]
+  const args = [`--user-data-dir=${dir}`, ...FLAGS, ...more, `--app=${url}`]
   // Mac: "open -n" starts the browser with these flags even while the normal Chrome is open.
   const [cmd, argv] = IS_MAC && /\.app\/?$/.test(b.path) ? ['open', ['-n', '-a', b.path, '--args', ...args]] : [b.path, args]
   try {

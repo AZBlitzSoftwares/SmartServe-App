@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { supabase } from '../../lib/supabase'
 import { printKotWindow, kotAsOrder } from '../../lib/kotSlip'
 import { StationLaptop } from './StationPrint'
-import { stationName, isUsb, prints, setCourse, setCat, menuUnits, printsFromOldSetup, tellStations, useStationDesks,
+import { stationName, isUsb, prints, setCourse, setCat, menuUnits, printsFromOldSetup, tellStations, useStationDesks, usePrinterWindows, windowsMissing,
   MAX_STATIONS, MAX_PRINTERS } from '../../lib/stations'
 
 /* Control > KOT printing > Operating stations (guest and captain events).
@@ -27,6 +27,7 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
   const alive = useRef(true)
   useEffect(() => { alive.current = true; const t = setInterval(() => setNow(Date.now()), 10000); return () => { alive.current = false; clearInterval(t) } }, [])
   const desks = useStationDesks(ev.id, !!st)
+  const windows = usePrinterWindows(ev.id, !!st)
 
   const list = (printers || []).filter(p => p.is_active !== false)
   const units = menuUnits(cats, dishes, ev.courses)
@@ -102,7 +103,7 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
   async function testPrint(p) {
     const usb = isUsb(p)
     const desk = desks.find(d => d.station === p.station_no)
-    if (usb && (!desk || desk.mine)) {
+    if (usb && (!desk || desk.mine) && !windows.some(w => w.kitchen === p.id && w.open)) {
       // this laptop's own printer
       printKotWindow(kotAsOrder({ id: '00000000-test', created_at: new Date().toISOString(), kot_no: 'TEST', table_number: 'TEST', category_name: stationName(st, p.station_no) + ' · ' + p.name,
         items: [{ name: 'Printer test', qty: 1 }] }), false, ev.name)
@@ -165,7 +166,7 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
     if (!who.length) return { t: 'Not ticked: prints at ' + first, bad: true }
     if (nos.length > 1) return { t: 'One by one: ' + nos.map(n => stationName(st, n)).join(' → ') }
     if (who.length > 1) return { t: 'One by one: ' + who.map(({ p }) => p.name).join(' → ') }
-    return { t: 'Only ' + (st.list.length > 1 ? stationName(st, nos[0]) : who[0].p.name), plain: true }
+    return { t: 'Only ' + (st.list.length > 1 ? stationName(st, nos[0]) + (at(nos[0]).length > 1 ? ' · ' + who[0].p.name : '') : who[0].p.name), plain: true }
   }
   const tick = (checked, some, onChange, label) => (
     <input type="checkbox" aria-label={label} title={label} checked={checked} ref={el => { if (el) el.indeterminate = !checked && some }} onChange={onChange}
@@ -206,6 +207,7 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
         {st.list.map(s => {
           const ps = at(s.no)
           const usb = ps.filter(p => isUsb(p) && !net[p.id])
+          const missing = windowsMissing(usb, windows)
           return (
             <div key={s.no} data-station={s.no} style={{ ...box, marginBottom:0, borderTop:'4px solid ' + (s.paused ? '#94A3B8' : '#0F766E'), minWidth:0 }}>
               <div style={{ display:'flex', alignItems:'center', gap:8, flexWrap:'wrap' }}>
@@ -233,7 +235,8 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
                 const ip = String(p.printer_ip || '').trim()
                 const same = ip && list.some(x => x.id !== p.id && String(x.printer_ip || '').trim() === ip)
                 const fresh = p.printer_checked_at && now - new Date(p.printer_checked_at).getTime() < STALE_MS
-                const tag = !network ? null : !ip ? { t:'No address', c:'#92400E', b:'#FEF3C7' } : /^virtual/i.test(ip) ? { t:'Virtual', c:'#15803D', b:'#DCFCE7' }
+                const win = !network && windows.find(w => w.kitchen === p.id && w.open)
+                const tag = !network ? (win ? { t:'Own window ✓ ' + (win.printer || win.label || ''), c:'#15803D', b:'#DCFCE7' } : null) : !ip ? { t:'No address', c:'#92400E', b:'#FEF3C7' } : /^virtual/i.test(ip) ? { t:'Virtual', c:'#15803D', b:'#DCFCE7' }
                   : !fresh ? { t:'Not checked (Print Hub off?)', c:'#475569', b:'#F1F5F9' } : ['online', 'paper_low'].includes(p.printer_status) ? { t:'Online', c:'#15803D', b:'#DCFCE7' }
                   : { t: p.printer_status === 'paper_out' ? 'Paper out' : 'Offline', c:'#B91C1C', b:'#FEE2E2' }
                 return (
@@ -265,7 +268,10 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
                 )
               })}
               {!ps.length && <div style={{ marginTop:10, fontSize:12.5, color:'#B91C1C', fontWeight:700 }}>No printer yet: this station gets no KOTs.</div>}
-              {usb.length > 1 && <div style={{ marginTop:8, fontSize:12.5, color:'#B91C1C', fontWeight:700 }}>A laptop prints on one USB printer only. Connect the others by network (a LAN cable to our router is enough).</div>}
+              {usb.length > 1 && (missing.length
+                ? <div data-testid={'windows-' + s.no} style={{ marginTop:8, fontSize:12.5, color:'#92400E', fontWeight:700, lineHeight:1.5, background:'#FEF3C7', borderRadius:9, padding:'7px 10px' }}>
+                    {usb.length} USB printers on one laptop: open a printer window for {missing.map(p => p.name).join(' and ')}. On {s.name}’s laptop: “7 Second USB Printer” (Offline Kit) or “SmartServe Station Desk”. Until then these KOTs come out on its main printer.</div>
+                : <div data-testid={'windows-' + s.no} style={{ marginTop:8, fontSize:12.5, color:'#15803D', fontWeight:700 }}>All {usb.length} USB printers are covered ✓</div>)}
               {ps.length < MAX_PRINTERS && <button data-testid={'add-printer-' + s.no} onClick={async () => { await insertPrinter(s.no, (st.list.length > 1 ? s.name + ' printer ' : 'Printer ') + (ps.length + 1), ps.length ? [] : null); await reload(); changed() }}
                 style={{ marginTop:10, border:'1.5px dashed var(--line)', background:'var(--bg)', borderRadius:10, padding:'7px 13px', fontSize:12.5, fontWeight:800, cursor:'pointer' }}>+ Add printer</button>}
 

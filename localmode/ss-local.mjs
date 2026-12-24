@@ -8,6 +8,7 @@
 //   node ss-local.mjs status                       what is prepared, is the server running
 //   node ss-local.mjs printhub [options]           Print Hub against the local server
 //   node ss-local.mjs desk [--cloud|--local]       the Control Desk in its own Chrome window, KOTs print without a dialog
+//   node ss-local.mjs printers [--list]            a small window for a second USB printer on this laptop
 //
 // Testing before anything goes to the cloud (TEST MODE - never writes to the cloud):
 //   node ss-local.mjs prepare --dev [--force]      cloud structure (read only) + ../db/*.sql on the laptop
@@ -41,7 +42,7 @@ function numberFlag(name, def) {
   return n
 }
 
-const USAGE = 'Use: node ss-local.mjs prepare [--refresh] | prepare --dev [--standin] | demo [--remove] | start [--kot-jump N] | upload | status | printhub | desk [--cloud|--local]'
+const USAGE = 'Use: node ss-local.mjs prepare [--refresh] | prepare --dev [--standin] | demo [--remove] | start [--kot-jump N] | upload | status | printhub | desk [--cloud|--local] | printers [--list]'
 
 try {
   let code = 0
@@ -89,6 +90,12 @@ try {
       if (flags.has('--cloud') && flags.has('--local')) throw new UserError('Use --cloud or --local, not both.')
       const { deskCommand } = await import('./lib/desk.mjs')
       await deskCommand({ cloud: flags.has('--cloud'), local: flags.has('--local') })
+      break
+    }
+    case 'printers': {
+      only(['--list'])
+      const { printersCommand } = await import('./lib/printers.mjs')
+      await printersCommand({ list: flags.has('--list') })
       break
     }
     default:

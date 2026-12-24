@@ -10,7 +10,7 @@ import OfflineKitCard from './OfflineKitCard'
 import Fold from './Fold'
 import { jumpTo, setFold } from '../../lib/fold'
 import { watchChanges } from '../../lib/liveRev'
-import { stationsOn, isUsb, stationDesks } from '../../lib/stations'
+import { stationsOn, isUsb, stationDesks, printerWindows, windowsMissing } from '../../lib/stations'
 
 /* Table management for the current event.
 
@@ -186,14 +186,14 @@ function BasicReadiness({ eventData, mode }) {
       ])
       // operating stations: their printers, and the laptop of each USB station
       const st = stationsOn(eventData.stations) ? eventData.stations : null
-      const [prn, desks] = !st ? [null, null] : await Promise.all([
+      const [prn, desks, windows] = !st ? [null, null, null] : await Promise.all([
         supabase.from('kitchens').select('id, name, printer_ip, cloud_print_id, station_no, is_active').eq('event_id', ev).then(r => r.data || []),
-        stationDesks(ev),
+        stationDesks(ev), printerWindows(ev),
       ])
       const ids = (cats.data || []).map(c => c.id)
       const items = ids.length ? await supabase.from('menu_items').select('id, is_available').in('category_id', ids) : { data: [] }
       if (alive) setD({ cats: ids.length, items: items.data || [], waiters: waiters.data || [], caps: caps.data || [],
-        tables: tables.data || [], sups: sups.data || [], prn, desks: desks || [] })
+        tables: tables.data || [], sups: sups.data || [], prn, desks: desks || [], windows: windows || [] })
     })()
     return () => { alive = false }
   }, [eventData.id, eventData.stations, tick])
@@ -204,9 +204,13 @@ function BasicReadiness({ eventData, mode }) {
   const stBad = !st || !d.prn ? [] : st.list.flatMap(s => {
     const ps = d.prn.filter(p => p.station_no === s.no && p.is_active !== false)
     if (!ps.length) return [s.name + ' has no printer']
-    if (ps.filter(isUsb).length > 1) return [s.name + ' has two USB printers']
-    if (s.auto && ps.some(isUsb) && !d.desks.some(x => x.station === s.no)) return [s.name + ': choose its laptop']
-    return []
+    const usb = ps.filter(isUsb)
+    const missing = windowsMissing(usb, d.windows)
+    const covered = usb.every(p => d.windows.some(w => w.kitchen === p.id && w.open))
+    return [
+      ...(s.auto && usb.length && !covered && !d.desks.some(x => x.station === s.no) ? [s.name + ': choose its laptop'] : []),
+      ...(missing.length ? [s.name + ': open the printer window for ' + missing.map(p => p.name).join(' and ')] : []),
+    ]
   })
   const checks = [
     { id:'ss-courses', title:'Menu', ok: d.items.length > 0, detail: d.items.length

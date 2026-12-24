@@ -153,6 +153,33 @@ export async function releaseStation(eventId, no) {
   return !error
 }
 
+/* A browser prints on one printer only. The second (third) USB printer of a station's laptop
+   has its own small window (/printer, pages/PrinterWindow); while it is open it prints that
+   printer's slips, else they come out on the laptop's main printer. */
+export const WINDOW_OPEN_S = 20   // as ss_printer_window() in the database
+export async function printerWindows(eventId) {
+  const { data, error } = await supabase.rpc('ss_printer_windows', { p_event: eventId })
+  return error ? [] : (data || []).map(w => ({ ...w, open: w.silent < WINDOW_OPEN_S }))
+}
+export function usePrinterWindows(eventId, on) {
+  const [list, setList] = useState([])
+  useEffect(() => {
+    if (!eventId || !on) return
+    let stop = false
+    const load = async () => { const l = await printerWindows(eventId); if (!stop) setList(l) }
+    load()
+    const t = setInterval(load, 4000)
+    return () => { stop = true; clearInterval(t) }
+  }, [eventId, on])
+  return list
+}
+/* USB printers of a station that still need their own window: all but one (the desk window
+   prints on one), or all when no laptop was chosen for the desk window on auto-print. */
+export function windowsMissing(usbPrinters, windows) {
+  const closed = usbPrinters.filter(p => !windows.some(w => w.kitchen === p.id && w.open))
+  return usbPrinters.length > 1 ? closed.slice(1) : []
+}
+
 // [{ station, device, label, silent (seconds), mine, there }]
 export function useStationDesks(eventId, on) {
   const [desks, setDesks] = useState([])
