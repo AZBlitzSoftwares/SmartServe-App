@@ -119,9 +119,10 @@ export async function chooseEvents(listUpcoming, cfg, { optional = false } = {})
 // ---------------------------------------------------------------- rows
 
 // Tables that belong to one server only and are never copied to the laptop:
-// which laptop prints for an event (print_stations), and where the event's
+// which laptop prints for an event (print_stations) or for a station of it
+// (station_desks), and where the event's
 // laptop is (local_servers, the cloud's list for the tablets).
-const SERVER_ONLY = new Set(['print_stations', 'local_servers'])
+const SERVER_ONLY = new Set(['print_stations', 'local_servers', 'station_desks'])
 
 // Which rows of which table belong to the chosen events. Tables that do not
 // exist in the cloud are skipped; any other table with an event_id is copied

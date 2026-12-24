@@ -7,6 +7,7 @@ import { coursesOf } from '../../maestro/msData'
 import { eventCourses, saveCourseOrder, cleanCourse, isDefaultCourseList } from '../../lib/courses'
 import MenuLanguagePanel from './MenuLanguagePanel'
 import { langInfo, localOf, withLocal, fontFor } from '../../lib/menuLang'
+import { stationsOn } from '../../lib/stations'
 
 export default function MenuManager({ eventData, onEventChange }) {
   // Maestro dishes also need a course: the captain takes the order by course
@@ -64,7 +65,8 @@ export default function MenuManager({ eventData, onEventChange }) {
 
   useEffect(() => { if (eventData) loadMenu() }, [eventData])
   // One KOT per category (guest / captain events): each category picks its KOT printer here too
-  const kpc = !!eventData?.kot_per_category && !isMs && !eventData?.multi_kitchen
+  // with operating stations the printers are set in Control › KOT printing, not per category here
+  const kpc = !!eventData?.kot_per_category && !isMs && !eventData?.multi_kitchen && !stationsOn(eventData?.stations)
   const [printers, setPrinters] = useState([])
   useEffect(() => {
     if (!kpc || !eventData?.id) return

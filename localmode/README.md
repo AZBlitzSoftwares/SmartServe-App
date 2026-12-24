@@ -144,6 +144,19 @@ should match. A screen that is missing still works (it asks every 1.5 s instead)
 - Every screen must have been opened from this laptop's address after the kit was updated: close the app
   fully on the tablet and open it again once.
 
+
+## Operating stations (2 to 4 desks, or one desk with 2 or 3 printers)
+
+Set in Control > KOT printing > Operating stations, best before Prepare Event.
+
+- Only Station 1's laptop runs the server (and the Print Hub). Never start a second Local Server.
+- The laptops of the other stations need no kit. They open `http://<Station 1 laptop>:8080/supervisor` in Chrome
+  started with `--kiosk-printing --disable-popup-blocking` and their own `--user-data-dir`, with the KOT printer
+  as the computer's default printer.
+- On each of them once: Live Orders > tap its station > "Print Station 2 on this laptop".
+- One USB printer per laptop. More printers at the same station: by network (LAN cable or Wi-Fi) through the Print Hub.
+- A tablet can show a station and tap Delivered; it needs no printer.
+
 ## The day before (with internet)
 
 1. Finish the event set-up on the cloud first (menu, kitchens and printers, captains, waiters, PINs).

@@ -5,6 +5,9 @@ import { printKotWindow, kotAsOrder, helpAsOrder } from '../../lib/kotSlip'
 import { AutoAssignBadge } from './AutoAssign'
 import { watchChanges } from '../../lib/liveRev'
 import { splitLines, liveCount } from '../../lib/itemCancel'
+import { getDeviceId } from '../../lib/deviceId'
+import { useStations, useStationDesks, stationNoOf, stationName, pickedStation, savePickedStation, isUsb } from '../../lib/stations'
+import { StationLaptop } from './StationPrint'
 
 // A waiter who has had an order this long without delivering it shows DELAY
 const DELAY_MIN = 5
@@ -107,7 +110,7 @@ function WaiterPicker({ waiters, busyOf, title, sub, current, allowNone, onPick,
    waiter changes (memo): with 150+ cards on a slow tablet, redrawing them all
    for every tap or new order is what made Delivered take seconds. The buttons
    call the screen's handlers through act (always the current ones). */
-const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, withMin, ageMin, act }) {
+const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, stn, stnTag, withMin, ageMin, act }) {
   const isSos  = kind === 'sos'
   const isKot  = kind === 'kot'
   // an order: what is still coming, and the dishes the guest / captain cancelled
@@ -126,9 +129,13 @@ const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, wi
   // Only ever set on a captain event
   const captainName = (isKot ? rec.captain_name : rec.captains?.name) || ''
   const tn = rec.tables?.table_number ?? rec.table_number ?? null
-  const prnText = !isKot ? '' : !rec.waiter_id ? (prn ? '🖨 ' + prn.name : '🖨 desk')
+  // stn: the KOT's operating station (null when the event has no stations).
+  // auto_at: its station prints by itself, so it is on its way without a waiter.
+  const auto = isKot && !rec.waiter_id && !!rec.auto_at
+  const prnText = !isKot ? '' : !rec.waiter_id && !auto ? (prn ? '🖨 ' + prn.name : '🖨 desk')
     : rec.print_status === 'printed' ? '🖨 ' + (prn ? prn.name : 'desk') + ' ✓'
-    : rec.print_status === 'desk' ? '🖨 printed at the desk'
+    : rec.print_status === 'desk' ? (stn ? '🖨 printed at ' + stn : '🖨 printed at the desk')
+    : rec.print_status === 'station' ? '🖨 waiting for ' + (stn || 'the station') + '’s laptop'
     : rec.print_status === 'failed' ? '🖨 not printed - ' + (prn ? prn.name : 'printer')
     : ['queued', 'printing'].includes(rec.print_status) ? '🖨 printing on ' + (prn ? prn.name : 'printer') + '…' : ''
   const timeStr = new Date(rec.created_at).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' })
@@ -136,8 +143,8 @@ const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, wi
   const endTs = rec.delivered_at || rec.resolved_at
   const band = st === 'new' ? (isSos ? 'New help request' : 'New order')
              : st === 'newlate' ? (isSos ? 'Help request' : 'New order') + ' · ' + ageMin + ' min · not assigned'
-             : st === 'delay' ? 'Delay · ' + withMin + ' min with waiter ' + (waiterLabel || '')
-             : st === 'progress' ? (waiterLabel ? 'Waiter ' + waiterLabel + ' · ' + withMin + ' min' : 'In progress')
+             : st === 'delay' ? (auto ? 'Delay · ' + withMin + ' min, not delivered' : 'Delay · ' + withMin + ' min with waiter ' + (waiterLabel || ''))
+             : st === 'progress' ? (waiterLabel ? 'Waiter ' + waiterLabel + ' · ' + withMin + ' min' : auto ? 'To deliver · ' + withMin + ' min' : 'In progress')
              : st === 'done' ? (isSos ? 'Done ✓' : 'Delivered ✓')
              : 'Cancelled'
   const shown = lines_.slice(0, 4)
@@ -157,10 +164,11 @@ const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, wi
           <span className={'kt-w' + (waiterLabel ? '' : ' none')} title={waiterName ? 'Waiter ' + waiterName : 'No waiter yet'}>{waiterLabel || '–'}</span>
         </div>
         {isKot && <div className="kt-cat">{(rec.category_name || 'KOT') + ' · ' + count}</div>}
+        {isKot && stnTag && stn && <span className="kt-stn" data-testid="kot-station">{stn}</span>}
         <div className="kt-meta">
           <span>{timeStr}</span><span className="clk">⏱ <CardClock from={rec.created_at} to={endTs} /></span>
           {captainName && <span className="cap">🧑 {captainName}</span>}
-          {isKot && <span className={'prn' + (rec.print_status === 'failed' ? ' bad' : '')}>{prnText}</span>}
+          {isKot && <span className={'prn' + (rec.print_status === 'failed' || rec.print_status === 'station' ? ' bad' : '')}>{prnText}</span>}
         </div>
         <ul className="kt-items">
           {shown.map((li, k) => <li key={k}><b>{li.quantity || 1}×</b><span>{nameOf(li)}{li.note ? <em className="kt-note">✎ {li.note}</em> : null}</span></li>)}
@@ -191,7 +199,10 @@ const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, wi
           ))}
           <div className="btns">
             <button onClick={() => isSos ? act.current.printHelpKOT(rec) : isKot ? act.current.reprintKot(rec) : act.current.printKOT(rec)}>🖨 {isSos ? 'Print help slip' : 'Print KOT'}</button>
-            {(st === 'progress' || st === 'delay') && <button onClick={() => act.current.openPicker(isSos ? 'sos' : isKot ? 'kot' : 'order', rec)}>Change waiter</button>}
+            {(st === 'progress' || st === 'delay') && <button onClick={() => act.current.openPicker(isSos ? 'sos' : isKot ? 'kot' : 'order', rec)}>{auto ? 'Assign waiter' : 'Change waiter'}</button>}
+            {isKot && rec.status === 'open' && act.current.moveTargets(rec).map(t => (
+              <button key={t.no} data-testid={'move-' + t.no} onClick={() => act.current.moveKot(rec, t)}>→ {t.name}</button>
+            ))}
             {!['delivered','cancelled','resolved'].includes(rec.status) && (
               <button className="red" onClick={() => isSos ? act.current.cancelSOSRequest(rec.id) : isKot ? act.current.cancelKot(rec) : act.current.cancelOrder(rec.id)}>✕ {isKot ? 'Cancel this KOT' : 'Cancel'}</button>
             )}
@@ -202,7 +213,7 @@ const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, wi
   )
 })
 
-const BUILD_VERSION = 'v2.24 \u00B7 2026-12-22'
+const BUILD_VERSION = 'v2.25 \u00B7 2026-12-24'
 // this device's Live Orders tab (new / assigned)
 const LIVE_TAB_KEY = 'ss_live_tab'
 
@@ -246,6 +257,18 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
   const kotMode = !!eventData?.kot_per_category
   const [kots, setKots] = useState([])
   const [printers, setPrinters] = useState([])
+  /* Operating stations (Control › KOT printing): st = the event's stations or null, pick =
+     the station this screen shows (0 = all; each device remembers its own). */
+  const st = useStations(eventData)
+  const stRef = useRef(st)
+  stRef.current = st
+  const [picked, setPicked] = useState(null)   // { ev, no } once tapped here
+  const pickRaw = picked && picked.ev === eventData?.id ? picked.no : pickedStation(eventData?.id)
+  // stations share KOTs: with one slip per order (KOT per category off) every screen shows every order
+  const pick = st && kotMode && st.list.some(s => s.no === pickRaw) ? pickRaw : 0
+  const pickRef = useRef(pick)
+  pickRef.current = pick
+  const desks = useStationDesks(eventData?.id, !!st)
   const [soundOn, setSoundOn] = useState(orderSoundOn)
   useEffect(() => { armOrderBeep() }, [])
   const [showCancelDialog, setShowCancelDialog] = useState(null) // order id being cancelled
@@ -322,7 +345,7 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
   // the database has kots.cancelled_items (db/2026-12-01_item_cancel.sql): dishes cancelled from a KOT
   const kotCx = useRef(true)
   const kotSel = () => 'id,order_id,kitchen_id,kot_no,table_number,captain_name,category_name,items,status,print_status,last_error,waiter_id,waiter_label,assigned_at,delivered_at,cancelled_at,created_at,printed_at' +
-    (kotCx.current ? ',cancelled_items' : '')
+    (kotCx.current ? ',cancelled_items' : '') + (stRef.current ? ',station_no,auto_at' : '')
   const noCx = r => !!(r && r.error && /cancelled_items/.test(String(r.error.message || '') + ' ' + String(r.error.details || '')))
   const kotQRef = useRef('')
   const [foundKots, setFoundKots] = useState(null) // KOT finder results (any status), from the server
@@ -360,6 +383,21 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
     const stop = watchChanges(() => Promise.all([loadOrders(false), loadSOS()]), { cloudMs: 4000, everyMs: 1000 })
     return stop
   }, [eventData])
+
+  // stations turned on or off, or another station picked: load again (the beep starts over)
+  const stKey = st ? st.list.map(s => s.no).join(',') : ''
+  const firstSt = useRef(true)
+  useEffect(() => {
+    if (firstSt.current) { firstSt.current = false; return }
+    prevCount.current = -1
+    if (eventData) loadOrders(false)
+  }, [stKey, pick])
+  function pickStation(no) {
+    setPicked({ ev: eventData?.id, no }); savePickedStation(eventData?.id, no)
+    // a station that prints by itself has nothing to assign: open on "to deliver"
+    const s = st?.list.find(x => x.no === no)
+    if (s?.auto && tab === 'new') setTab('assigned')
+  }
 
   // a history tab reloads its list when it is opened
   useEffect(() => { if (eventData) { loadOrders(false); loadSOS() } }, [filter])
@@ -435,7 +473,7 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
         if (histStatus) q = q.eq('status', histStatus)
         return q.order('created_at', { ascending: false }).limit(HISTORY_LIMIT * 2)
       })())
-      qs.push(supabase.from('kitchens').select('id,name,printer_ip,printer_status,is_active').eq('event_id', eventData.id))
+      qs.push(supabase.from('kitchens').select('id,name,printer_ip,printer_status,is_active' + (stRef.current ? ',station_no' : '')).eq('event_id', eventData.id))
     }
     const res = await Promise.all(qs.map(q => q || Promise.resolve({ data: [] })))
     // database without kots.cancelled_items yet: ask again without it
@@ -470,7 +508,10 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
       seq.current.ordersShown = my
     }
     const activeList = ao.data || []
-    const activeCount = activeList.length
+    // a screen of one station counts (and beeps for) that station's KOTs only
+    const activeCount = stRef.current && pickRef.current && ak
+      ? new Set((ak.data || []).filter(k => stationNoOf(k, stRef.current) === pickRef.current).map(k => k.order_id)).size
+      : activeList.length
     if (prevCount.current >= 0 && activeCount > prevCount.current) {
       // a beep; the new card itself flashes NEW ORDER (no banner across the top)
       if (onNewOrder) onNewOrder(activeList.find(o => o.status === 'placed'))
@@ -673,13 +714,14 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
   const splitOrders = kotMode ? new Set([...kots.map(k => k.order_id), ...splitRef.current]) : new Set()
   const kotQ = kotKey(kotQuery)
   const hiddenNow = key => filter === 'active' && doneLocal.has(key)
+  const atPick = k => !pick || stationNoOf(k, st) === pick
   const filteredKots = !kotMode ? [] : kotQ ? (foundKots || kots).filter(k => kotKey(k.kot_no) === kotQ && !inflight.current.has('kot-' + k.id)) : kots.filter(k => {
-    if (hiddenNow('kot-' + k.id)) return false
+    if (hiddenNow('kot-' + k.id) || !atPick(k)) return false
     const matchFilter = filter === 'active' ? k.status === 'open' : filter === 'delivered' ? k.status === 'delivered'
       : filter === 'cancelled' ? k.status === 'cancelled' : true
     return matchFilter && (!waiterFilter || k.waiter_id === waiterFilter) && (!tableFilter || k.table_number === tableFilter)
   })
-  const filteredOrders = kotQ ? [] : orders.filter(o => !splitOrders.has(o.id) && !hiddenNow('ord-' + o.id)).filter(o => {
+  const filteredOrders = kotQ ? [] : orders.filter(o => !splitOrders.has(o.id) && !hiddenNow('ord-' + o.id) && atPick(null)).filter(o => {
     const matchFilter = filter==='active'?!['delivered','cancelled'].includes(o.status):filter==='delivered'?o.status==='delivered':filter==='cancelled'?o.status==='cancelled':true
     const matchWaiter = !waiterFilter||o.waiter_id===waiterFilter
     const matchTable = !tableFilter||o.tables?.table_number===tableFilter
@@ -708,7 +750,7 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
     if (isKot) {
       if (rec.status === 'delivered') return 'done'
       if (rec.status === 'cancelled') return 'void'
-      if (!rec.waiter_id) return fresh()
+      if (!rec.waiter_id && !rec.auto_at) return fresh()
     } else if (isSos) {
       if (rec.status === 'resolved') return 'done'
       if (rec.status === 'cancelled') return 'void'
@@ -718,7 +760,8 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
       if (rec.status === 'cancelled') return 'void'
       if (!rec.waiter_id && ['pending', 'placed'].includes(rec.status)) return fresh()
     }
-    const since = rec.assigned_at ? (nowTs - new Date(rec.assigned_at).getTime()) / 60000 : 0
+    const at = rec.assigned_at || rec.auto_at
+    const since = at ? (nowTs - new Date(at).getTime()) / 60000 : 0
     return since >= DELAY_MIN ? 'delay' : 'progress'
   }
   const RANK = { newlate: 0, new: 0, delay: 1, progress: 2, done: 3, void: 4 }
@@ -739,6 +782,20 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
   // filter stays while that table still has a new order on the other tab)
   timelineRef.current = timelineAll.length
 
+  // Operating stations: open KOTs per station, stations with a USB printer, and what is stuck
+  const openKots = st && kotMode ? kots.filter(k => k.status === 'open' && !hiddenNow('kot-' + k.id)) : []
+  const openAt = no => (no ? openKots.filter(k => stationNoOf(k, st) === no).length : openKots.length)
+  const usbHere = !st || !kotMode ? [] : st.list.filter(s => (pick ? s.no === pick : st.list.length === 1) &&
+    (printers.some(p => p.station_no === s.no && p.is_active !== false && isUsb(p)) || !printers.some(p => p.station_no === s.no)))
+  const STUCK_MS = 20000
+  const stuck = (st ? st.list : []).filter(s => !pick || s.no === pick).map(s => {
+    const bad = openKots.filter(k => stationNoOf(k, st) === s.no && (k.print_status === 'failed' ||
+      (['station', 'queued', 'printing'].includes(k.print_status) && nowTs - new Date(k.assigned_at || k.auto_at || k.created_at).getTime() > STUCK_MS)))
+    if (!bad.length) return null
+    return { no: s.no, name: s.name, n: bad.length, nos: bad.slice(-4).map(k => k.kot_no).join(', ') + (bad.length > 4 ? ' …' : ''),
+      usb: bad.some(k => k.print_status === 'station'), desk: desks.find(d => d.station === s.no) || null }
+  }).filter(Boolean)
+
   const CANCEL_REASONS = [
     'Item not available',
     'Food preparation issue',
@@ -751,13 +808,41 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
   // ---- One KOT per category: each KOT has its own waiter, print and Delivered
   const printerOf = k => printers.find(p => p.id === k.kitchen_id) || null
   function printKotSlip(k, label) { printKOT(kotAsOrder(k, label)) }
+  // older database (no operating stations update yet): the same calls as before
+  const oldDb = useRef(false)
+  async function kotRpc(fn, args, extra) {
+    if (!oldDb.current) {
+      const r = await supabase.rpc(fn, { ...args, ...extra })
+      if (!r.error || r.error.code !== 'PGRST202') return r
+      oldDb.current = true
+    }
+    return supabase.rpc(fn, args)
+  }
   async function assignKot(k, waiterId) {
     setAssigning('kot-' + k.id)
-    const { data, error } = await supabase.rpc('ss_kot_assign', { p_kot_id: k.id, p_waiter_id: waiterId })
+    // p_if_new: the card had no waiter; if another desk was quicker nothing changes and nothing prints twice
+    const { data, error } = await kotRpc('ss_kot_assign', { p_kot_id: k.id, p_waiter_id: waiterId }, { p_device: getDeviceId(), p_if_new: !k.waiter_id })
     setAssigning(null)
     if (error) { setActionErr('Not assigned: KOT ' + (k.kot_no || '') + ' - tap it again.' + (error.message ? ' (' + error.message + ')' : '')); loadOrders(false); return }
+    if (data?.already) { setActionErr('KOT ' + (k.kot_no || '') + ' already has waiter ' + (data.waiter || '') + ' (another desk was quicker), so nothing was printed twice. If its slip did not come out: ⋯ › Print KOT on the card.'); loadOrders(false); return }
     // no kitchen printer for this category: printed here, at once, as the desk always did
+    // ('station': the station's own laptop prints it)
     if (data?.print === 'desk' && autoPrint) { try { printKotSlip(k, data.waiter) } catch { /* the reprint button stays */ } }
+    loadOrders(false)
+  }
+  // Send a KOT to another station (its counter is closed, its printer is down, the queue is long)
+  function moveTargets(k) {
+    if (!st) return []
+    const now = stationNoOf(k, st)
+    return st.list.filter(s => s.no !== now)
+  }
+  async function moveKot(k, to) {
+    const printed = ['printed', 'printing', 'desk'].includes(k.print_status)
+    if (!window.confirm('Send KOT ' + (k.kot_no || '') + ' (' + (k.category_name || '') + ', table ' + (k.table_number ?? '?') + ') to ' + to.name + '?' +
+      (printed ? '\n\nIt is already printed at ' + stationName(st, stationNoOf(k, st)) + ': it prints again at ' + to.name + '. Throw the first slip away.' : ''))) return
+    const { data, error } = await supabase.rpc('ss_kot_move', { p_kot_id: k.id, p_station: to.no, p_device: getDeviceId() })
+    if (error) setActionErr('KOT ' + (k.kot_no || '') + ' was not moved: ' + (/PRINTING/.test(error.message || '') ? 'it is printing right now, try again in a few seconds.' : (error.message || 'try again')))
+    else { setActionErr(''); if (data?.print === 'desk' && autoPrint) { try { printKotSlip(k, data.waiter) } catch { /* the reprint button stays */ } } }
     loadOrders(false)
   }
   function deliverKot(k) {
@@ -771,8 +856,8 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
     loadOrders(false); clearFiltersIfEmpty(timelineRef.current - 1)
   }
   async function reprintKot(k) {
-    const { data } = await supabase.rpc('ss_kot_reprint', { p_kot_id: k.id })
-    if (data === 'desk' || !k.kitchen_id) printKotSlip(k)
+    const { data } = await kotRpc('ss_kot_reprint', { p_kot_id: k.id }, { p_device: getDeviceId() })
+    if (data === 'desk' || (!k.kitchen_id && data !== 'station')) printKotSlip(k)
     loadOrders(false)
   }
 
@@ -784,7 +869,7 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
   actRef.current = {
     toggle: id => setExpandedRow(cur => cur === id ? null : id),
     table: tn => setTableFilter(tn),
-    openPicker, resolveSOSRequest, deliverKot, markDelivered, printHelpKOT, reprintKot, printKOT, cancelSOSRequest, cancelKot,
+    openPicker, resolveSOSRequest, deliverKot, markDelivered, printHelpKOT, reprintKot, printKOT, cancelSOSRequest, cancelKot, moveTargets, moveKot,
     cancelOrder: oid => setShowCancelDialog(oid),
   }
 
@@ -892,6 +977,36 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
             {filteredKots.length ? 'Showing KOT ' + kotQ + ' (any status). Tap Delivered on it.' : 'No KOT with number ' + kotQ + '.'}</span>}
       </div>
 
+      {/* Operating stations: which one this screen shows, and which laptop prints its USB slips */}
+      {st && kotMode && (st.list.length > 1 || usbHere.length > 0) && (
+        <div data-testid="station-bar" style={{ display:'flex', alignItems:'center', gap:8, flexWrap:'wrap', background:'#fff', borderRadius:12, padding:'8px 12px', marginBottom:10, boxShadow:'var(--shadow)' }}>
+          {st.list.length > 1 && <>
+            <span style={{ fontSize:13, fontWeight:900, color:'#0F172A' }}>This screen</span>
+            {[{ no: 0, name: 'All stations' }, ...st.list].map(s => {
+              const on = pick === s.no
+              const n = openAt(s.no)
+              return (
+                <button key={s.no} data-testid={'pick-' + s.no} onClick={() => pickStation(s.no)}
+                  style={{ border:'1.5px solid ' + (on ? '#0F766E' : 'var(--line)'), background: on ? '#0F766E' : '#fff', color: on ? '#fff' : 'var(--ink)',
+                    borderRadius:999, padding:'7px 14px', fontSize:13, fontWeight:800, cursor:'pointer', whiteSpace:'nowrap' }}>
+                  {s.name}{s.paused ? ' (paused)' : ''}{n > 0 && <span style={{ marginLeft:6, opacity:0.85 }}>{n}</span>}
+                </button>
+              )
+            })}
+          </>}
+          <span style={{ flex:1 }} />
+          {usbHere.map(s => <StationLaptop key={s.no} eventId={eventData.id} no={s.no} name={s.name} desk={desks.find(d => d.station === s.no) || null} small />)}
+        </div>
+      )}
+      {stuck.map(x => (
+        <div key={x.no} role="alert" data-testid={'stuck-' + x.no} style={{ background:'#FEF2F2', border:'1.5px solid #FCA5A5', borderRadius:10, padding:'8px 12px', marginBottom:10, fontSize:13, fontWeight:700, color:'#B91C1C' }}>
+          {x.name}: {x.n} KOT{x.n === 1 ? ' is' : 's are'} not printed ({x.nos}).{' '}
+          {x.usb ? (x.desk ? 'Its laptop (' + (x.desk.label || 'station laptop') + ') is not printing: open the desk there and check its printer, or print this station on another laptop.'
+            : 'Choose the laptop that prints this station: open Live Orders on that laptop, tap ' + x.name + ', then “Print ' + x.name + ' on this laptop”.')
+            : 'Check the printer (power, paper, network) and that the Print Hub is running on the main laptop.'}
+        </div>
+      ))}
+
       {!kotMode && (
         <div data-testid="no-kot-numbers" style={{ background:'#FFFBEB', border:'1.5px solid #FCD34D', borderRadius:10, padding:'7px 12px', marginBottom:10, fontSize:13, color:'#92400E', fontWeight:700 }}>
           This event prints one slip per order, so there are no KOT numbers. For KOT numbers (by category or course, like the guest events): Control › KOT printing › One KOT per category.
@@ -981,6 +1096,7 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
             .kt-body { padding:9px 11px 6px; cursor:pointer; }
             .kt-head { display:flex; align-items:center; gap:8px; }
             .kt-no { font-size:28px; font-weight:900; color:#fff; background:#0F172A; border-radius:8px; padding:1px 9px; letter-spacing:.5px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+            .kt-stn { display:inline-block; vertical-align:top; margin:6px 0 0 6px; font-size:12px; font-weight:800; color:#0F766E; background:#F0FDFA; border:1px solid #99F6E4; border-radius:999px; padding:1px 9px; white-space:nowrap; }
             .kt-cat { display:inline-block; margin-top:6px; font-size:12px; font-weight:800; color:#3730A3; background:#EEF2FF; border-radius:999px; padding:2px 9px; text-transform:uppercase; letter-spacing:.02em; max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
             .kt-t { font-size:22px; font-weight:900; color:#0F172A; border-radius:7px; padding:0 4px; margin-left:-4px; }
             .kt-t.on { background:#1E293B; color:#fff; }
@@ -1052,7 +1168,9 @@ export default function KOTDashboard({ eventData, onOrderCountChange, onNewOrder
                 tOn={tn != null && tableFilter === tn}
                 busy={assigning === (row.kind === 'sos' ? 'sos-' : row.kind === 'kot' ? 'kot-' : '') + rec.id}
                 prn={row.kind === 'kot' ? printerOf(rec) : null}
-                withMin={rec.assigned_at ? Math.max(0, Math.floor((nowTs - new Date(rec.assigned_at).getTime()) / 60000)) : 0}
+                stn={st && row.kind === 'kot' ? stationName(st, stationNoOf(rec, st)) : null}
+                stnTag={!!st && st.list.length > 1 && !pick}
+                withMin={rec.assigned_at || rec.auto_at ? Math.max(0, Math.floor((nowTs - new Date(rec.assigned_at || rec.auto_at).getTime()) / 60000)) : 0}
                 ageMin={row.st === 'newlate' ? Math.max(0, Math.floor((nowTs - new Date(rec.created_at).getTime()) / 60000)) : 0}
                 act={actRef} />
             )

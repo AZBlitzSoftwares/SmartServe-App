@@ -1,0 +1,172 @@
+import { useEffect, useState } from 'react'
+import { supabase } from './supabase'
+import { getDeviceId } from './deviceId'
+import { stationLabel } from './printStation'
+
+/* Operating stations (db/2026-12-24_operating_stations.sql), guest and captain events.
+
+   events.stations   null = off, else { on, share: 'kot' | 'order',
+                       list: [{ no, name, auto, paused }] }
+   kitchens          the KOT printers: station_no, printer_ip (none = the USB printer of
+                     the station's laptop), prints (null = everything, else
+                     [{ course }] or [{ course, cat }], by name)
+   kots              station_no; auto_at = printed by itself, without a waiter;
+                     print_status 'station' = waits for the station's laptop
+
+   The database picks the station and printer of every new KOT; the screens only
+   show it and set it up. */
+
+export const MAX_STATIONS = 4
+export const MAX_PRINTERS = 4   // per station
+
+export const stationsOn = s => !!(s && s.on && Array.isArray(s.list) && s.list.length)
+export const isUsb = p => !String(p?.printer_ip || '').trim() && !String(p?.cloud_print_id || '').trim()
+const low = v => String(v ?? '').trim().toLowerCase()
+
+// A KOT from before stations were on, or of a station that was taken away: Station 1
+export function stationNoOf(rec, st) {
+  if (!stationsOn(st)) return null
+  const n = rec?.station_no
+  return st.list.some(s => s.no === n) ? n : st.list[0].no
+}
+export const stationName = (st, no) => st?.list?.find(s => s.no === no)?.name || 'Station ' + no
+
+/* ---- what a printer prints ------------------------------------------------ */
+
+export function prints(list, course, cat) {
+  if (!Array.isArray(list)) return true
+  return list.some(x => low(x.course) === low(course) && (x.cat == null || low(x.cat) === low(cat)))
+}
+
+/* The menu as courses with their categories, in menu order:
+   [{ course: 'Starters', cats: ['Veg Starters', 'Tandoor'] }]. Dishes without a
+   course come last under course ''. */
+export function menuUnits(cats, dishes, courseOrder) {
+  const order = (Array.isArray(courseOrder) ? courseOrder : []).map(low)
+  const byCourse = new Map()
+  const sorted = [...(cats || [])].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
+  for (const c of sorted) {
+    const name = String(c.name || '').trim()
+    const courses = [...new Set((dishes || []).filter(d => d.category_id === c.id).map(d => String(d.course || '').trim()))]
+    for (const course of courses) {
+      const k = low(course)
+      if (!byCourse.has(k)) byCourse.set(k, { course, cats: [] })
+      const u = byCourse.get(k)
+      if (!u.cats.some(x => low(x) === low(name))) u.cats.push(name)
+    }
+  }
+  const pos = u => { if (!u.course) return 1e6; const i = order.indexOf(low(u.course)); return i < 0 ? 1e5 : i }
+  return [...byCourse.values()].sort((a, b) => pos(a) - pos(b))
+}
+
+// Back to the short form: a whole course as one line; everything ticked = null
+function pack(units, has) {
+  const out = []
+  let all = true
+  for (const u of units) {
+    const on = u.cats.filter(c => has(u.course, c))
+    if (on.length === u.cats.length) out.push({ course: u.course })
+    else { all = false; for (const c of on) out.push({ course: u.course, cat: c }) }
+  }
+  return all && units.length ? null : out
+}
+export const setCourse = (list, units, course, on) => pack(units, (c, k) => (low(c) === low(course) ? on : prints(list, c, k)))
+export const setCat = (list, units, course, cat, on) => pack(units, (c, k) => (low(c) === low(course) && low(k) === low(cat) ? on : prints(list, c, k)))
+
+/* The printers an event already had (Control > KOT printing: a printer per course or
+   category) become Station 1's printers and keep printing exactly the same things. */
+export function printsFromOldSetup(units, printers, cats, byCourse) {
+  const act = printers.filter(p => p.is_active !== false)
+  const def = act.find(p => p.is_default) || act[0]
+  const of = (course, cat) => {
+    if (byCourse && course) {
+      const p = act.find(x => (Array.isArray(x.courses) ? x.courses : []).some(c => low(c) === low(course)))
+      if (p) return p
+    }
+    const c = cats.find(x => low(x.name) === low(cat) && x.kitchen_id && act.some(p => p.id === x.kitchen_id))
+    return (c && act.find(p => p.id === c.kitchen_id)) || def
+  }
+  return new Map(act.map(p => [p.id, pack(units, (course, cat) => of(course, cat)?.id === p.id)]))
+}
+
+/* ---- the event's stations, kept fresh ------------------------------------- */
+
+const CHANGED = 'ss-stations-changed'
+export function tellStations(eventId, stations) {
+  try { window.dispatchEvent(new CustomEvent(CHANGED, { detail: { eventId, stations } })) } catch { /* old browser */ }
+}
+
+/* Another desk may change the stations (Station 1 decides for the others): read again
+   every few seconds. A database without the update: off, and not asked again. */
+export function useStations(eventData) {
+  const id = eventData?.id
+  const [st, setSt] = useState(eventData?.stations || null)
+  const [forId, setForId] = useState(id)
+  if (forId !== id) { setForId(id); setSt(eventData?.stations || null) }
+  useEffect(() => {
+    if (!id || eventData?.maestro || eventData?.multi_kitchen) return
+    let stop = false, timer = null
+    const put = s => setSt(cur => (JSON.stringify(cur) === JSON.stringify(s) ? cur : s))
+    async function load() {
+      const { data, error } = await supabase.from('events').select('stations').eq('id', id).maybeSingle()
+      if (stop) return
+      if (error && /stations/.test(String(error.message || ''))) return   // no such column yet
+      if (!error && data) put(data.stations || null)
+      timer = setTimeout(load, 5000)
+    }
+    load()
+    const now = e => { if (e.detail?.eventId === id) put(e.detail.stations || null) }
+    window.addEventListener(CHANGED, now)
+    return () => { stop = true; clearTimeout(timer); window.removeEventListener(CHANGED, now) }
+  }, [id, eventData?.maestro, eventData?.multi_kitchen])
+  return stationsOn(st) ? st : null
+}
+
+/* ---- which station this screen shows (each device remembers it) ------------ */
+
+const PICK = 'ss_station_v1:'
+export function pickedStation(eventId) {
+  try { return parseInt(localStorage.getItem(PICK + eventId) || '0', 10) || 0 } catch { return 0 }
+}
+export function savePickedStation(eventId, no) {
+  try { localStorage.setItem(PICK + eventId, String(no || 0)) } catch { /* private mode */ }
+}
+
+/* ---- the laptop that prints a station's USB slips --------------------------- */
+
+const DESKS = 'ss-station-desks-changed'
+export const tellDesks = () => { try { window.dispatchEvent(new Event(DESKS)) } catch { /* old browser */ } }
+export const onDesksChanged = f => { window.addEventListener(DESKS, f); return () => window.removeEventListener(DESKS, f) }
+
+export async function stationDesks(eventId) {
+  const { data, error } = await supabase.rpc('ss_station_desks', { p_event: eventId })
+  return error ? null : (data || [])
+}
+export async function takeStation(eventId, no, pin = null) {
+  const { data, error } = await supabase.rpc('ss_station_take', { p_event: eventId, p_station: no, p_device: getDeviceId(), p_label: stationLabel(), p_pin: pin })
+  if (!error && data?.ok) tellDesks()
+  return error ? { ok: false, error: error.message } : data
+}
+export async function releaseStation(eventId, no) {
+  const { error } = await supabase.rpc('ss_station_release', { p_event: eventId, p_station: no, p_device: getDeviceId() })
+  tellDesks()
+  return !error
+}
+
+// [{ station, device, label, silent (seconds), mine, there }]
+export function useStationDesks(eventId, on) {
+  const [desks, setDesks] = useState([])
+  useEffect(() => {
+    if (!eventId || !on) return
+    let stop = false
+    const load = async () => {
+      const d = await stationDesks(eventId)
+      if (!stop && d) setDesks(d.map(x => ({ ...x, mine: x.device === getDeviceId(), there: x.silent <= 90 })))
+    }
+    load()
+    const t = setInterval(load, 5000)
+    const off = onDesksChanged(load)
+    return () => { stop = true; clearInterval(t); off() }
+  }, [eventId, on])
+  return desks
+}

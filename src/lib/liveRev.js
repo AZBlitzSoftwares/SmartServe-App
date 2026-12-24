@@ -11,7 +11,7 @@
    (a slow device must not pile reloads on top of each other).
 
    watchChanges(onChange, { cloudMs }) returns a stop function.
-   everyMs may be a function (asked before each wait). A hidden tab waits
+   everyMs and cloudMs may be functions (asked before each wait). A hidden tab waits
    hiddenCloudMs / hiddenEveryMs (by default longer: 10 s / 6 s).
 
    part (v2.20): watch one part of the laptop's database instead of Live
@@ -84,10 +84,10 @@ export function watchChanges(onChange, { cloudMs = 4000, everyMs = 2000, safetyM
     }
     if (!stopped) {
       const hidden = typeof document !== 'undefined' && document.hidden
-      timer = setTimeout(tick, noCounter ? (hidden ? (hiddenCloudMs ?? Math.max(cloudMs, 10000)) : cloudMs) : ms(hidden ? hiddenEveryMs : everyMs))
+      timer = setTimeout(tick, noCounter ? (hidden ? (ms(hiddenCloudMs) ?? Math.max(ms(cloudMs), 10000)) : ms(cloudMs)) : ms(hidden ? hiddenEveryMs : everyMs))
     }
   }
-  timer = setTimeout(tick, noCounter ? cloudMs : ms(everyMs))
+  timer = setTimeout(tick, noCounter ? ms(cloudMs) : ms(everyMs))
   return () => { stopped = true; clearTimeout(timer) }
 }
 

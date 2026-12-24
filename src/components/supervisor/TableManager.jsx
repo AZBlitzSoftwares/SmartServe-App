@@ -10,6 +10,7 @@ import OfflineKitCard from './OfflineKitCard'
 import Fold from './Fold'
 import { jumpTo, setFold } from '../../lib/fold'
 import { watchChanges } from '../../lib/liveRev'
+import { stationsOn, isUsb, stationDesks } from '../../lib/stations'
 
 /* Table management for the current event.
 
@@ -183,16 +184,30 @@ function BasicReadiness({ eventData, mode }) {
         supabase.from('tables').select('id, claimed_by_device, last_seen_at, claimed_at').eq('event_id', ev),
         supabase.from('supervisors').select('id').eq('event_id', ev).eq('is_active', true),
       ])
+      // operating stations: their printers, and the laptop of each USB station
+      const st = stationsOn(eventData.stations) ? eventData.stations : null
+      const [prn, desks] = !st ? [null, null] : await Promise.all([
+        supabase.from('kitchens').select('id, name, printer_ip, cloud_print_id, station_no, is_active').eq('event_id', ev).then(r => r.data || []),
+        stationDesks(ev),
+      ])
       const ids = (cats.data || []).map(c => c.id)
       const items = ids.length ? await supabase.from('menu_items').select('id, is_available').in('category_id', ids) : { data: [] }
       if (alive) setD({ cats: ids.length, items: items.data || [], waiters: waiters.data || [], caps: caps.data || [],
-        tables: tables.data || [], sups: sups.data || [] })
+        tables: tables.data || [], sups: sups.data || [], prn, desks: desks || [] })
     })()
     return () => { alive = false }
-  }, [eventData.id, tick])
+  }, [eventData.id, eventData.stations, tick])
   if (!d) return <div style={{ padding:20, color:'var(--ink2)', fontSize:13 }}>Checking the set-up…</div>
   const n = eventData.number_of_tables || 0
   const live = d.tables.filter(t => statusOf(t) === 'online').length
+  const st = stationsOn(eventData.stations) ? eventData.stations : null
+  const stBad = !st || !d.prn ? [] : st.list.flatMap(s => {
+    const ps = d.prn.filter(p => p.station_no === s.no && p.is_active !== false)
+    if (!ps.length) return [s.name + ' has no printer']
+    if (ps.filter(isUsb).length > 1) return [s.name + ' has two USB printers']
+    if (s.auto && ps.some(isUsb) && !d.desks.some(x => x.station === s.no)) return [s.name + ': choose its laptop']
+    return []
+  })
   const checks = [
     { id:'ss-courses', title:'Menu', ok: d.items.length > 0, detail: d.items.length
         ? d.items.length + ' dishes in ' + d.cats + ' categories'
@@ -203,6 +218,8 @@ function BasicReadiness({ eventData, mode }) {
     ...(mode === 'captain' ? [{ id:'ss-captains', title:'Captains', ok: d.caps.length > 0 && d.caps.every(c => /^\d{4}$/.test(String(c.pin || ''))),
         detail: !d.caps.length ? 'No captains yet — nobody can take orders' : d.caps.length + ' captains with a sign-in PIN' }] : []),
     { id:'ss-waiters', title:'Waiters', ok: d.waiters.length > 0, detail: d.waiters.length ? d.waiters.length + ' waiters' : 'No waiters yet' },
+    ...(st && d.prn ? [{ id:'ss-printing', title:'Operating stations', ok: !stBad.length,
+      detail: stBad.length ? stBad.join(' · ') : st.list.length + (st.list.length === 1 ? ' station, ' : ' stations, ') + d.prn.filter(p => p.station_no != null).length + ' printer(s)' }] : []),
     { id:'ss-help', title:'Supervisor', ok: d.sups.length > 0, detail: d.sups.length ? d.sups.length + ' supervisor sign-in' + (d.sups.length === 1 ? '' : 's') : 'No supervisor for this event (Events tab)' },
   ]
   const failing = checks.filter(c => !c.ok).length

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { supabase } from '../../lib/supabase'
 import { LANGS, langInfo } from '../../lib/menuLang'
+import { stationsOn } from '../../lib/stations'
 
 // Auto-compute event status from date
 function eventStatus(dateStr) {
@@ -673,7 +674,7 @@ export default function EventManager({ onEventChange }) {
   // to the event that actually happened - carrying them over would corrupt the
   // new event's reports from the moment it is created.
   async function duplicateEvent(ev) {
-    if (!window.confirm('Duplicate "' + ev.name + '"?\n\nCopies the menu, help items, waiters and supervisors.\nOrders and feedback are not copied.')) return
+    if (!window.confirm('Duplicate "' + ev.name + '"?\n\nCopies the menu, help items, waiters, supervisors' + (stationsOn(ev.stations) ? ', operating stations and printers' : '') + '.\nOrders and feedback are not copied.')) return
     setDuplicating(ev.id)
     try {
       const today = new Date().toISOString().slice(0, 10)
@@ -714,6 +715,22 @@ export default function EventManager({ onEventChange }) {
           await supabase.from(table).insert(
             src.map(({ id: _x, created_at: _y, ...r }) => ({ ...r, event_id: nev.id }))
           )
+        }
+      }
+
+      // Operating stations: the event's printers and what each prints (kept by name, so they
+      // fit the copied menu). Each laptop chooses its station again in the copy.
+      if (stationsOn(ev.stations)) {
+        const { data: src } = await supabase.from('kitchens').select('*').eq('event_id', ev.id)
+        const rows = (src || []).filter(p => p.station_no != null)
+          .map(p => {
+            const row = { ...p, event_id: nev.id, kot_seq: 0 }
+            for (const k of ['id', 'created_at', 'printer_status', 'printer_checked_at', 'printer_b_status', 'printer_b_checked_at']) delete row[k]
+            return row
+          })
+        if (rows.length) {
+          const { error: pe } = await supabase.from('kitchens').insert(rows)
+          if (pe) alert('The copy has no KOT printers: ' + pe.message + '\n\nSet them in Control › KOT printing.')
         }
       }
 

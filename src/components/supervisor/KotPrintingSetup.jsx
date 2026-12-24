@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { supabase } from '../../lib/supabase'
 import PrintHubDownload from './PrintHubDownload'
+import StationSetup from './StationSetup'
+import { useStations, isUsb } from '../../lib/stations'
 
 /* KOT printing for Guest Self-Service and Captain Service events.
 
@@ -27,6 +29,9 @@ export default function KotPrintingSetup({ eventData, onEventChange }) {
   const ev = eventData
   const on = !!ev.kot_per_category
   const byCourse = !!ev.kot_per_course
+  // operating stations: their own set-up (StationSetup) replaces the printer lists below
+  const stations = useStations(ev)
+  const stOn = !!stations
   const [printers, setPrinters] = useState(null)
   const [cats, setCats] = useState([])
   const [dishCourses, setDishCourses] = useState([]) // [{ category_id, course }] for the course view
@@ -241,7 +246,18 @@ export default function KotPrintingSetup({ eventData, onEventChange }) {
         {msg && <div style={{ marginTop:8, fontSize:12.5, color:'#B91C1C', fontWeight:700 }}>{msg}</div>}
       </div>
 
-      {on && <>
+      {on && <StationSetup eventData={ev} st={stations} onEventChange={onEventChange} printers={printers} cats={cats} dishes={dishCourses} reload={load} codeBox={codeBox} />}
+      {on && stOn && list.some(p => p.station_no != null && !isUsb(p)) && (
+        <div style={box}>
+          <div style={{ fontWeight:900, fontSize:15 }}>Network printers need the Print Hub</div>
+          <div style={{ fontSize:12.5, color:'var(--ink2)', lineHeight:1.5, margin:'3px 0 6px' }}>
+            It runs on the main laptop (Station 1) and prints for every station. With the laptop server use the Offline Kit’s <b>4 Start Print Hub</b>. Only one Print Hub per event.
+          </div>
+          <PrintHubDownload />
+        </div>
+      )}
+
+      {on && !stOn && <>
         <div style={box}>
           <div style={{ display:'flex', alignItems:'baseline', gap:8, marginBottom:8, flexWrap:'wrap' }}>
             <span style={{ fontWeight:900, fontSize:15 }}>Printers</span>
