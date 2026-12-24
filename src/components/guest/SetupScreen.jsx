@@ -3,17 +3,8 @@ import { supabase } from '../../lib/supabase'
 import { getDeviceId, isClaimLive } from '../../lib/deviceId'
 import janusLogo from '../../assets/janus_logo.jpg'
 import { useDeviceTools } from './useDeviceTools'
-import { isCaptainEvent } from './deviceEntry'
+import { isCaptainEvent, serviceDates } from './deviceEntry'
 import { watchChanges } from '../../lib/liveRev'
-
-function eventStatus(dateStr) {
-  if (!dateStr) return 'planned'
-  const today = new Date()
-  const todayStr = today.getFullYear()+'-'+String(today.getMonth()+1).padStart(2,'0')+'-'+String(today.getDate()).padStart(2,'0')
-  if (dateStr > todayStr) return 'planned'
-  if (dateStr === todayStr) return 'active'
-  return 'completed'
-}
 
 export default function SetupScreen({ onSetupComplete, currentTableNumber, currentEventId, onSwitchToCaptain, notice }) {
   const [step, setStep] = useState('pin')      // 'pin' | 'event' | 'table'
@@ -46,7 +37,8 @@ export default function SetupScreen({ onSetupComplete, currentTableNumber, curre
     } catch (e) { res = { data: null, error: e } }
     const { data, error } = res
     setLoadError(!!error)
-    const today = (data||[]).filter(e => eventStatus(e.date) === 'active')
+    // after midnight (until 6 am) last evening's event is still the one being served
+    const today = (data||[]).filter(e => serviceDates().includes(e.date))
     setCaptainEventToday(today.some(isCaptainEvent))
     // A guest tablet is never set up on a Captain Service event - those
     // tablets sign in as captains instead.

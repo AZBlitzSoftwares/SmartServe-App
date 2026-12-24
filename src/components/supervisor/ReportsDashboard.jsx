@@ -7,6 +7,17 @@ import CloudUploadPanel from './CloudUploadPanel'
 const toLocalInput = iso => { if (!iso) return ''; const d = new Date(iso); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16) }
 const fromLocalInput = v => (v ? new Date(v).toISOString() : null)
 
+// The cloud answers at most 1,000 rows at a time: a big event has more orders than that
+async function everyRow(build) {
+  const data = []
+  for (let from = 0; ; from += 1000) {
+    const { data: page, error } = await build().range(from, from + 999)
+    if (error) return { data: null, error }
+    data.push(...(page || []))
+    if (!page || page.length < 1000) return { data, error: null }
+  }
+}
+
 export default function ReportsDashboard({ eventData: defaultEvent, onEventChange }) {
   const [allEvents, setAllEvents] = useState([])
   const [selectedEventId, setSelectedEventId] = useState(defaultEvent?.id||null)
@@ -80,7 +91,7 @@ export default function ReportsDashboard({ eventData: defaultEvent, onEventChang
     const ev = allEvents.find(e=>e.id===evId) || eventData
     setEventData(ev)
     const [ordersRes, sosRes, fbRes, waitersRes] = await Promise.all([
-      supabase.from('orders').select('*, tables(table_number), order_items(quantity, menu_items(name)), captains(name)').eq('event_id', evId),
+      everyRow(() => supabase.from('orders').select('*, tables(table_number), order_items(quantity, menu_items(name)), captains(name)').eq('event_id', evId).order('created_at').order('id')),
       supabase.from('sos_requests').select('*, tables(table_number), waiters(name), sos_request_items(item_name, quantity)').eq('event_id', evId),
       supabase.from('feedback').select('*, tables(table_number)').eq('event_id', evId),
       supabase.from('waiters').select('*').eq('event_id', evId)
@@ -134,11 +145,12 @@ export default function ReportsDashboard({ eventData: defaultEvent, onEventChang
   async function exportCSV() {
     if (!data) return
     // Fetch full order details for rich export
-    const { data: orders } = await supabase
+    const { data: orders, error: oErr } = await everyRow(() => supabase
       .from('orders')
       .select('id,status,created_at,delivered_at,assigned_at,tables(table_number),captains(name),waiters(name),order_items(*,menu_items(name,is_veg,is_live_counter))')
       .eq('event_id', selectedEventId)
-      .order('created_at', { ascending: true })
+      .order('created_at', { ascending: true }).order('id'))
+    if (oErr) { alert('The file was not made: ' + oErr.message + '\n\nTry again.'); return }
 
     // One KOT per course / category: part of an order can be delivered and part
     // cancelled, so each dish line also gets its own KOT's number and status
@@ -148,7 +160,7 @@ export default function ReportsDashboard({ eventData: defaultEvent, onEventChang
       const { data: page, error } = await supabase.from('kots')
         .select('order_id,kot_no,status,items,waiter_label,delivered_at,created_at')
         .eq('event_id', selectedEventId).eq('kind', 'order')
-        .order('created_at', { ascending: true }).range(from, from + 999)
+        .order('created_at', { ascending: true }).order('id').range(from, from + 999)
       if (error || !page?.length) break
       kots.push(...page)
       if (page.length < 1000) break

@@ -63,7 +63,7 @@ export function NetPrintLine({ eventId, compact }) {
   )
 }
 
-export default function NetPrinters({ eventId, st, printers, desks, windows, addPrinter, savePrinter, dropPrinter, onAdded }) {
+export default function NetPrinters({ eventId, st, printers, desks, windows, addPrinter, savePrinter, dropPrinter, onAdded, offNow = [], onBack }) {
   const [found, setFound] = useState(null)     // null = not searched yet; [{ ip, status }]
   const [scan, setScan] = useState(null)       // the network being searched
   const [note, setNote] = useState(null)       // { bad, text }
@@ -150,7 +150,7 @@ export default function NetPrinters({ eventId, st, printers, desks, windows, add
     setNote(left ? { bad: true, text: left + ' not added: a station has at most ' + MAX_PRINTERS + ' printers.' } : { text: 'Added to ' + stationName(st, no) + '. Check below what it prints.' })
   }
 
-  const free = (found || []).filter(f => !user(f.ip))
+  const free = (found || []).filter(f => !user(f.ip) && !offNow.some(p => hostOf(p.printer_ip) === f.ip))
   // set printers that did not answer this search: one of the new addresses may be theirs
   const lost = !searched || !found.length ? [] : act.filter(p => p.station_no != null && isNet(p) && !found.some(f => f.ip === hostOf(p.printer_ip)))
   const seg = on => ({ ...btn(on ? '#0F766E' : '#fff', on ? '#fff' : '#0F766E', '#0F766E'), padding:'7px 14px', fontSize:13 })
@@ -160,8 +160,8 @@ export default function NetPrinters({ eventId, st, printers, desks, windows, add
     <div style={box} data-testid="net-printers">
       <div style={{ display:'flex', alignItems:'center', gap:12, flexWrap:'wrap' }}>
         <div style={{ flex:1, minWidth:240 }}>
-          <div style={{ fontWeight:900, fontSize:15 }}>2 · LAN printers</div>
-          <div style={{ ...small, marginTop:2 }}>Cables: printers and laptop into the switch, the switch into our router. Switch the printers on and tap Find printers.
+          <div style={{ fontWeight:900, fontSize:15 }}>2 · LAN and Wi-Fi printers</div>
+          <div style={{ ...small, marginTop:2 }}>Cable: printer into the switch or router. Wi-Fi: the printer joins our Wi-Fi once. The laptop is on the same router. Then tap Find printers: no address and no port to type.
             {st.list.length > 1 && ' “Print a slip” shows which printer it is; then tap its station.'}</div>
         </div>
         <button data-testid="find-net" onClick={find} disabled={!!scan || busy === 'add'} style={{ ...btn('var(--ink)', '#fff'), padding:'9px 18px', fontSize:13.5, borderRadius:999 }}>
@@ -171,6 +171,7 @@ export default function NetPrinters({ eventId, st, printers, desks, windows, add
         <div style={{ marginTop:10 }}>
           {found.map(f => {
             const u = user(f.ip)
+            const off = !u && offNow.find(p => hostOf(p.printer_ip) === f.ip)
             return (
               <div key={f.ip} data-found={f.ip} style={{ display:'flex', alignItems:'center', gap:8, flexWrap:'wrap', padding:'7px 0', borderTop:'1px solid var(--line)' }}>
                 <span style={{ fontWeight:900, fontSize:14, minWidth:130 }}>🖨 {f.ip}</span>
@@ -178,8 +179,9 @@ export default function NetPrinters({ eventId, st, printers, desks, windows, add
                 <button onClick={() => slip(f.ip)} disabled={busy === f.ip} style={btn('#fff', 'var(--ink)', 'var(--line)')}>{busy === f.ip ? 'Printing…' : 'Print a slip'}</button>
                 <span style={{ flex:1 }} />
                 {u && <span style={{ fontSize:13, fontWeight:800, color:'#15803D' }}>✓ {u.name}</span>}
-                {!u && lost.map(p => <button key={p.id} data-testid={'same-' + f.ip} disabled={busy === 'add'} onClick={() => sameOne(p, f.ip)} title={p.name + ' did not answer at ' + p.printer_ip} style={btn('#FFFBEB', '#92400E', '#D97706')}>This is {p.name}</button>)}
-                {st.list.length > 1 ? st.list.map(s => {
+                {off && <button data-testid={'on-' + f.ip} onClick={() => onBack(off)} style={btn('#FFFBEB', '#92400E', '#D97706')}>{off.name} is switched off: use it again</button>}
+                {!u && !off && lost.map(p => <button key={p.id} data-testid={'same-' + f.ip} disabled={busy === 'add'} onClick={() => sameOne(p, f.ip)} title={p.name + ' did not answer at ' + p.printer_ip} style={btn('#FFFBEB', '#92400E', '#D97706')}>This is {p.name}</button>)}
+                {off ? null : st.list.length > 1 ? st.list.map(s => {
                   const here = u?.station_no === s.no
                   return <button key={s.no} data-testid={'add-' + f.ip + '-' + s.no} aria-pressed={here} disabled={busy === 'add' || here} onClick={() => (u ? move(u, s.no) : add([f.ip], s.no))} style={seg(here)}>{here ? '✓ ' : ''}{s.name}</button>
                 }) : !u && <button data-testid={'add-' + f.ip + '-' + st.list[0].no} disabled={busy === 'add'} onClick={() => add([f.ip], st.list[0].no)} style={btn('#0F766E', '#fff')}>+ Add</button>}

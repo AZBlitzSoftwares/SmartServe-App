@@ -726,7 +726,7 @@ export default function EventManager({ onEventChange }) {
         const { data: src } = await supabase.from('kitchens').select('*').eq('event_id', ev.id)
         const rows = (src || []).filter(p => p.station_no != null)
           .map(p => {
-            const row = { ...p, event_id: nev.id, kot_seq: 0 }
+            const row = { ...p, event_id: nev.id, kot_seq: 0, is_active: true }
             for (const k of ['id', 'created_at', 'printer_status', 'printer_checked_at', 'printer_b_status', 'printer_b_checked_at']) delete row[k]
             return row
           })

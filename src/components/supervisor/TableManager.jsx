@@ -10,7 +10,7 @@ import OfflineKitCard from './OfflineKitCard'
 import Fold from './Fold'
 import { jumpTo, setFold } from '../../lib/fold'
 import { watchChanges } from '../../lib/liveRev'
-import { stationsOn, isUsb, isNet, virtualOn, stationDesks, printerWindows, windowsMissing } from '../../lib/stations'
+import { stationsOn, isUsb, isNet, virtualOn, stationDesks, printerWindows, windowsMissing, switchedOff } from '../../lib/stations'
 
 /* Table management for the current event.
 
@@ -203,14 +203,16 @@ function BasicReadiness({ eventData, mode }) {
   const live = d.tables.filter(t => statusOf(t) === 'online').length
   const st = stationsOn(eventData.stations) ? eventData.stations : null
   const stBad = !st || !d.prn ? [] : virtualOn(st) ? ['Virtual printers are on (test): nothing prints on paper'] : st.list.flatMap(s => {
+    const off = d.prn.filter(p => p.station_no === s.no && switchedOff(p)).map(p => s.name + ': ' + p.name + ' is switched off')
     const ps = d.prn.filter(p => p.station_no === s.no && p.is_active !== false)
-    if (!ps.length) return [s.name + ' has no printer']
+    if (!ps.length) return [...off, s.name + ' has no printer']
     const usb = ps.filter(isUsb)
     const missing = windowsMissing(usb, d.windows)
     const covered = usb.every(p => d.windows.some(w => w.kitchen === p.id && w.open))
     const empty = ps.filter(p => Array.isArray(p.prints) && !p.prints.length)
     const dead = ps.filter(p => isNet(p) && p.quiet)
     return [
+      ...off,
       ...(empty.length ? [s.name + ': nothing ticked for ' + empty.map(p => p.name).join(' and ')] : []),
       ...(dead.length ? [s.name + ': ' + dead.map(p => p.name).join(' and ') + (dead.length === 1 ? ' does' : ' do') + ' not answer yet'] : []),
       ...(s.auto && usb.length && !covered && !d.desks.some(x => x.station === s.no) ? [s.name + ': choose its laptop'] : []),

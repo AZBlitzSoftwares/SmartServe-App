@@ -158,6 +158,9 @@ Set in Control > KOT printing > Operating stations, best before Prepare Event.
 - On each of them: sign in with the login of its station (Control > KOT printing > Station logins). It opens on its own
   KOTs only, and a laptop with a USB printer prints them by itself. The event's usual desk login asks once which station.
 - Printers at one station, in any mix:
+  - several printers at one station: a tablet beside each printer signs in as the desk, Live Orders > tap its printer.
+    It then shows only that printer's KOTs, for Delivered. If a printer fails: red line on Live Orders > one tap, the
+    other printers take over; "Use it again" when it works.
   - by network (LAN cable or Wi-Fi): Control > KOT printing > Network printers > **Find printers** > add them. The desk
     window on Station 1's laptop prints them all by itself (Epson printers); keep that desk open. Other makes: type
     the address and use **4 Start Print Hub** instead (tap Stop at Network printers first; only one of the two prints);

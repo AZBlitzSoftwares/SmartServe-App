@@ -1,3 +1,4 @@
+import { serviceDates } from './deviceEntry'
 import { useEffect, useRef, useState } from 'react'
 import { supabase } from '../../lib/supabase'
 import janusLogo from '../../assets/janus_logo.jpg'
@@ -7,14 +8,6 @@ import { Bi } from '../MenuLang'
 
 // ─── Event Status Helper ───────────────────────────────────────────────────
 // Compares event date (YYYY-MM-DD) to today in local timezone
-function eventStatus(dateStr) {
-  if (!dateStr) return 'planned'
-  const today = new Date()
-  const todayStr = today.getFullYear()+'-'+String(today.getMonth()+1).padStart(2,'0')+'-'+String(today.getDate()).padStart(2,'0')
-  if (dateStr > todayStr) return 'planned'
-  if (dateStr === todayStr) return 'active'
-  return 'completed'
-}
 function statusLabel(s) { return { planned:'Planned', active:'Active', completed:'Completed' }[s]||'Unknown' }
 function statusColor(s) { return { planned:'#2563EB', active:'#16A34A', completed:'#6B7280' }[s]||'#999' }
 function statusBg(s)    { return { planned:'#EFF6FF', active:'#DCFCE7', completed:'#F3F4F6' }[s]||'#F3F4F6' }
@@ -183,7 +176,8 @@ export default function WelcomeScreen({ tableNumber, onStart, eventData, onEvent
     setShowEventPicker(true); setLoadingEvents(true)
     const { data } = await supabase.from('events').select('id,name,date,venue').order('date',{ascending:false}).limit(50)
     // Only show active events to guests (today's events only)
-    const activeOnly = (data||[]).filter(ev => eventStatus(ev.date) === 'active')
+    // after midnight (until 6 am) last evening's event too
+    const activeOnly = (data||[]).filter(ev => serviceDates().includes(ev.date))
     setEvents(activeOnly.length > 0 ? activeOnly : (data||[]))
     setLoadingEvents(false)
   }

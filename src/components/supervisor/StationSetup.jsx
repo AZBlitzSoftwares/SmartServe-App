@@ -5,7 +5,7 @@ import { StationLaptop } from './StationPrint'
 import NetPrinters from './NetPrinters'
 import { StationLogins } from './StationHome'
 import { stationName, isUsb, prints, setCourse, setCat, menuUnits, printsFromOldSetup, tellStations, useStationDesks, usePrinterWindows, windowsMissing,
-  shareOut, virtualOn, virtualUrl, setVirtual, makeStationLogins, dropStationLogins, MAX_STATIONS, MAX_PRINTERS } from '../../lib/stations'
+  shareOut, virtualOn, virtualUrl, setVirtual, makeStationLogins, dropStationLogins, switchedOff, printerBack, MAX_STATIONS, MAX_PRINTERS } from '../../lib/stations'
 
 /* Control > KOT printing > Operating stations (guest and captain events).
 
@@ -33,6 +33,7 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
   const windows = usePrinterWindows(ev.id, !!st)
 
   const list = (printers || []).filter(p => p.is_active !== false)
+  const offNow = (printers || []).filter(switchedOff)      // failed during the service (Live Orders): others print for it
   const units = menuUnits(cats, dishes, ev.courses)
   const at = no => list.filter(p => p.station_no === no)
   const changed = () => window.dispatchEvent(new Event('ss-setup-changed')) // the Ready check above
@@ -124,6 +125,12 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
       const { error } = await supabase.from('kitchens').update({ prints: what[i] }).eq('id', cols[i].p.id)
       if (error) setMsg('Not saved: ' + error.message)
     }
+    await reload(); changed()
+  }
+
+  async function backOn(p) {
+    const e = await printerBack(p.id)
+    if (e) setMsg('Not saved: ' + e)
     await reload(); changed()
   }
 
@@ -243,7 +250,7 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
         {msg && <div style={{ marginTop:8, fontSize:12.5, color:'#B91C1C', fontWeight:700 }}>{msg}</div>}
       </div>
 
-      <NetPrinters eventId={ev.id} st={st} printers={list} desks={desks} windows={windows} savePrinter={savePrinter} dropPrinter={async p => { const { error } = await supabase.from('kitchens').delete().eq('id', p.id); if (error) setMsg('Not removed: ' + error.message) }}
+      <NetPrinters eventId={ev.id} st={st} printers={list} offNow={offNow} onBack={backOn} desks={desks} windows={windows} savePrinter={savePrinter} dropPrinter={async p => { const { error } = await supabase.from('kitchens').delete().eq('id', p.id); if (error) setMsg('Not removed: ' + error.message) }}
         addPrinter={(no, n, ip) => insertPrinter(no, (st.list.length > 1 ? stationName(st, no) + ' printer ' : 'Printer ') + n, [], ip)}
         onAdded={async () => { await reload(); changed() }} />
 
@@ -314,6 +321,13 @@ export default function StationSetup({ eventData, st, onEventChange, printers, c
                   </div>
                 )
               })}
+              {offNow.filter(p => p.station_no === s.no).map(p => (
+                <div key={p.id} data-off={p.name} style={{ display:'flex', alignItems:'center', gap:10, flexWrap:'wrap', borderTop:'1px solid var(--line)', marginTop:10, paddingTop:10, fontSize:13, fontWeight:700, color:'#92400E' }}>
+                  <span style={{ flex:1, minWidth:140 }}>{p.name} is switched off for now</span>
+                  <button onClick={() => backOn(p)} style={chip(false)}>Use it again</button>
+                  <button onClick={() => removePrinter(p)} style={{ border:'none', background:'none', color:'#B91C1C', fontWeight:800, fontSize:12.5, cursor:'pointer' }}>Remove</button>
+                </div>
+              ))}
               {!ps.length && <div style={{ marginTop:10, fontSize:12.5, color:'#B91C1C', fontWeight:700 }}>No printer yet: this station gets no KOTs.</div>}
               {usb.length > 1 && !virtual && (missing.length
                 ? <div data-testid={'windows-' + s.no} style={{ marginTop:8, fontSize:12.5, color:'#92400E', fontWeight:700, lineHeight:1.5, background:'#FEF3C7', borderRadius:9, padding:'7px 10px' }}>

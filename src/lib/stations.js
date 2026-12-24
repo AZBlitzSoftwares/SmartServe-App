@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { supabase } from './supabase'
 import { getDeviceId } from './deviceId'
 import { stationLabel, stationStatus, setStation, stationEventId, onStationChange } from './printStation'
@@ -194,6 +194,71 @@ export function pickedStation(eventId) {
 }
 export function savePickedStation(eventId, no) {
   try { localStorage.setItem(PICK + eventId, String(no || 0)) } catch { /* private mode */ }
+}
+
+/* ---- which printer of a station this screen shows (each device remembers it) ---- */
+
+// A tablet beside a printer shows only that printer's KOTs. null = all printers of the station.
+const PRN = 'ss_printer_v1:'
+function pickedPrinter(eventId, no) {
+  try { return localStorage.getItem(PRN + eventId + ':' + no) || null } catch { return null }
+}
+function savePickedPrinter(eventId, no, id) {
+  try { if (id) localStorage.setItem(PRN + eventId + ':' + no, id); else localStorage.removeItem(PRN + eventId + ':' + no) } catch { /* private mode */ }
+}
+// The station's printers in their order, one that is switched off for now included: its slips are still being served
+const printersAt = (printers, no) => (printers || []).filter(p => p.station_no === no)
+  .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || String(a.created_at || '').localeCompare(String(b.created_at || '')) || String(a.id).localeCompare(String(b.id)))
+// A KOT without one of these printers (printed at the desk, its printer was removed) counts for the first one
+export const printerIdOf = (kot, list) => (list.some(p => p.id === kot?.kitchen_id) ? kot.kitchen_id : list[0]?.id || null)
+
+/* listOf(station): its printers; prnOf(station): the one this screen shows, or null;
+   pickPrn(station, id): show that one (null = all) */
+export function usePrinterPick(eventId, printers) {
+  const [tapped, setTapped] = useState(null)   // { key, id }
+  return useMemo(() => {
+    const lists = {}, seen = {}
+    const listOf = no => (lists[no] ||= printersAt(printers, no))
+    const read = no => {
+      const key = eventId + ':' + no
+      const id = tapped && tapped.key === key ? tapped.id : pickedPrinter(eventId, no)
+      if (!id || !printers.length) return id     // the printers are not loaded yet
+      return listOf(no).length > 1 && listOf(no).some(p => p.id === id) ? id : null
+    }
+    const prnOf = no => (!no ? null : no in seen ? seen[no] : (seen[no] = read(no)))
+    const pickPrn = (no, id) => { savePickedPrinter(eventId, no, id); setTapped({ key: eventId + ':' + no, id }) }
+    return { listOf, prnOf, pickPrn }
+  }, [eventId, printers, tapped])
+}
+
+/* A printer fails in the middle of the service: it is switched off (is_active false, so new KOTs
+   skip it) and what still waits for it goes to the station's other printers, one by one. What is
+   being tried on it right now fails a moment later: looked at again for half a minute. */
+export const switchedOff = p => p.is_active === false && p.station_no != null
+async function sendWaitingOn(eventId, off, others) {
+  const { data, error } = await supabase.from('kots').select('id,print_status,created_at').eq('event_id', eventId).eq('kitchen_id', off.id)
+    .eq('kind', 'order').eq('status', 'open').in('print_status', ['queued', 'failed', 'station', 'held']).order('created_at')
+  if (error) return error.message
+  for (const [i, k] of (data || []).entries()) {
+    const to = others[i % others.length]
+    const next = k.print_status === 'held' ? 'held' : isUsb(to) ? 'station' : 'queued'
+    const r = await supabase.from('kots').update({ kitchen_id: to.id, print_status: next, print_attempts: 0, last_error: null })
+      .eq('id', k.id).eq('status', 'open').eq('print_status', k.print_status)
+    if (r.error) return r.error.message
+  }
+  return ''
+}
+export async function printWithout(eventId, off, others) {
+  const { error } = await supabase.from('kitchens').update({ is_active: false }).eq('id', off.id)
+  if (error) return error.message
+  const e = await sendWaitingOn(eventId, off, others)
+  if (e) return e
+  ;(async () => { for (let i = 0; i < 10; i++) { await new Promise(r => setTimeout(r, 3000)); await sendWaitingOn(eventId, off, others) } })().catch(() => {})
+  return ''
+}
+export async function printerBack(id) {
+  const { error } = await supabase.from('kitchens').update({ is_active: true }).eq('id', id)
+  return error ? error.message : ''
 }
 
 /* ---- which station a laptop belongs to (components/supervisor/StationHome) ---- */

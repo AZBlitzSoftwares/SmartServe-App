@@ -6,8 +6,8 @@ import { AutoAssignBadge } from './AutoAssign'
 import { watchChanges } from '../../lib/liveRev'
 import { splitLines, liveCount } from '../../lib/itemCancel'
 import { getDeviceId } from '../../lib/deviceId'
-import { useStations, useStationDesks, stationNoOf, stationName, pickedStation, savePickedStation, isUsb, isNet, virtualOn, virtualUrl, setVirtual, homeStation, saveHomeStation, printHomeByItself, touchOnly } from '../../lib/stations'
-import { StationQuestion, StationDeskBar } from './StationHome'
+import { useStations, useStationDesks, stationNoOf, stationName, pickedStation, savePickedStation, isUsb, isNet, virtualOn, virtualUrl, setVirtual, homeStation, saveHomeStation, printHomeByItself, touchOnly, usePrinterPick, printerIdOf, switchedOff, printWithout, printerBack } from '../../lib/stations'
+import { StationQuestion, StationDeskBar, PrinterChips } from './StationHome'
 import { NetPrintLine } from './NetPrinters'
 import { StationLaptop } from './StationPrint'
 
@@ -215,7 +215,7 @@ const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, st
   )
 })
 
-const BUILD_VERSION = 'v2.27 \u00B7 2026-12-24'
+const BUILD_VERSION = 'v2.28 \u00B7 2026-12-25'
 // this device's Live Orders tab (new / assigned)
 const LIVE_TAB_KEY = 'ss_live_tab'
 
@@ -275,6 +275,7 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
   const several = !!st && kotMode && st.list.length > 1
   const [homeSet, setHomeSet] = useState(null)   // { ev, no } answered here
   const [askHome, setAskHome] = useState(false)
+  const [swapping, setSwapping] = useState(false)  // a printer is being switched off or on
   const saved = homeSet && homeSet.ev === eventData?.id ? homeSet.no : homeStation(eventData?.id)
   const fixed = several && stationIs(station) ? station : 0
   const home = !several ? 0 : fixed || (stationIs(saved) ? saved : 0)
@@ -282,9 +283,16 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
   const [look, setLook] = useState(null)         // { ev, no }
   const helping = home && look && look.ev === eventData?.id && look.no !== home && (look.no === 0 || stationIs(look.no)) ? look.no : null
   const pick = home ? (helping ?? home) : st && kotMode && stationIs(pickRaw) ? pickRaw : 0
-  const homeRef = useRef(home)
-  homeRef.current = home
-  autoHere.current = !!(pick && st.list.find(s => s.no === pick)?.auto)
+  /* Several printers at the station shown (or at the only one): this screen can show one of them,
+     for a tablet that stands beside that printer. */
+  const { listOf, prnOf, pickPrn } = usePrinterPick(eventData?.id, printers)
+  const level = !st || !kotMode ? 0 : pick || (st.list.length === 1 ? st.list[0].no : 0)
+  const prn = prnOf(level)
+  const levelPrinters = level ? listOf(level) : []
+  const belongs = (k, no) => stationNoOf(k, st) === no && (!prnOf(no) || !printers.length || printerIdOf(k, listOf(no)) === prnOf(no))
+  const belongsRef = useRef(null)
+  belongsRef.current = { belongs, nos: [...new Set([level, home])].filter(Boolean), level, prn, first: !!prn && levelPrinters[0]?.id === prn }
+  autoHere.current = !!(level && st.list.find(s => s.no === level)?.auto)
   const pickRef = useRef(pick)
   pickRef.current = pick
   const desks = useStationDesks(eventData?.id, !!st)
@@ -410,7 +418,7 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
     if (firstSt.current) { firstSt.current = false; return }
     prevCount.current = -1
     if (eventData) loadOrders(false)
-  }, [stKey, pick])
+  }, [stKey, pick, prn])
   // a station that prints by itself has nothing to assign: open on "to deliver"
   function openOnWork(no) {
     if (st?.list.find(x => x.no === no)?.auto && tab === 'new') setTabState('assigned')
@@ -425,7 +433,7 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
     if (!no) { setPicked({ ev: eventData?.id, no: 0 }); savePickedStation(eventData?.id, 0) }
   }
   const [workFor, setWorkFor] = useState(0)
-  if (workFor !== home) { setWorkFor(home); if (home) openOnWork(home) }
+  if (workFor !== level) { setWorkFor(level); if (level) openOnWork(level) }
   // this station's USB printer: its laptop prints it by itself (nothing to switch on)
   const homeUsb = !!home && !virtualOn(st) && printers.some(p => p.station_no === home && p.is_active !== false && isUsb(p))
   useEffect(() => { if (homeUsb) printHomeByItself(eventData.id, home).catch(() => {}) }, [homeUsb, home, eventData?.id])
@@ -505,9 +513,12 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
         // one station: its own latest KOTs, not the latest of all with the others left out
         const no = stRef.current && pickRef.current
         if (no) q = no === stRef.current.list[0].no ? q.or('station_no.eq.' + no + ',station_no.is.null') : q.eq('station_no', no)
+        // one printer: its own latest (the first printer also has the KOTs without a printer: sorted out below)
+        const b = belongsRef.current
+        if (b.prn && !b.first) q = q.eq('kitchen_id', b.prn)
         return q.order('created_at', { ascending: false }).limit(HISTORY_LIMIT * 2)
       })())
-      qs.push(supabase.from('kitchens').select('id,name,printer_ip,printer_status,is_active' + (stRef.current ? ',station_no' : '')).eq('event_id', eventData.id))
+      qs.push(supabase.from('kitchens').select('id,name,printer_ip,printer_status,is_active' + (stRef.current ? ',station_no,sort_order,created_at,cloud_print_id' : '')).eq('event_id', eventData.id))
     }
     const res = await Promise.all(qs.map(q => q || Promise.resolve({ data: [] })))
     // database without kots.cancelled_items yet: ask again without it
@@ -542,10 +553,11 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
       seq.current.ordersShown = my
     }
     const activeList = ao.data || []
-    // a screen of one station counts (and beeps for) that station's KOTs only; while it helps
+    // a screen of one station (or printer) counts and beeps for its own KOTs only; while it helps
     // another station, its own new KOTs still beep
-    const activeCount = stRef.current && pickRef.current && ak
-      ? new Set((ak.data || []).filter(k => { const no = stationNoOf(k, stRef.current); return no === pickRef.current || no === homeRef.current }).map(k => k.order_id)).size
+    const b = belongsRef.current
+    const activeCount = stRef.current && ak && (pickRef.current || b.prn)
+      ? new Set((ak.data || []).filter(k => b.nos.some(no => b.belongs(k, no))).map(k => k.order_id)).size
       : activeList.length
     if (prevCount.current >= 0 && activeCount > prevCount.current) {
       // a beep; the new card itself flashes NEW ORDER (no banner across the top)
@@ -749,11 +761,13 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
   const splitOrders = kotMode ? new Set([...kots.map(k => k.order_id), ...splitRef.current]) : new Set()
   const kotQ = kotKey(kotQuery)
   const hiddenNow = key => filter === 'active' && doneLocal.has(key)
-  const atPick = k => !pick || stationNoOf(k, st) === pick
+  const atStation = k => !pick || stationNoOf(k, st) === pick
+  const atPick = k => (level ? belongs(k, level) : true)
   const kotHits = !kotMode || !kotQ ? [] : (foundKots || kots).filter(k => kotKey(k.kot_no) === kotQ && !inflight.current.has('kot-' + k.id))
   // a station's laptop finds its own KOTs; one of another station is named, not shown
-  const elsewhere = home && pick ? [...new Set(kotHits.filter(k => !atPick(k)).map(k => stationNoOf(k, st)))] : []
-  const filteredKots = !kotMode ? [] : kotQ ? kotHits.filter(k => !home || atPick(k)) : kots.filter(k => {
+  const elsewhere = home && pick ? [...new Set(kotHits.filter(k => !atStation(k)).map(k => stationNoOf(k, st)))] : []
+  // searched by its number: a KOT of another printer of this station is shown, and says so
+  const filteredKots = !kotMode ? [] : kotQ ? kotHits.filter(k => !home || atStation(k)) : kots.filter(k => {
     if (hiddenNow('kot-' + k.id) || !atPick(k)) return false
     const matchFilter = filter === 'active' ? k.status === 'open' : filter === 'delivered' ? k.status === 'delivered'
       : filter === 'cancelled' ? k.status === 'cancelled' : true
@@ -833,14 +847,35 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
     if (k.print_status === 'failed' || ['station', 'queued', 'printing'].includes(k.print_status)) return since > 60000
     return !k.waiter_id && !k.auto_at && since > DELAY_MIN * 60000
   }).length })).filter(w => w.n)
-  const tableElsewhere = home && pick && tableFilter != null ? openKots.filter(k => k.table_number === tableFilter && !atPick(k)) : []
+  const tableElsewhere = (home && pick || prn) && tableFilter != null ? openKots.filter(k => k.table_number === tableFilter && !atPick(k)) : []
+  const placeOf = k => (level && stationNoOf(k, st) === level ? levelPrinters.find(p => p.id === printerIdOf(k, levelPrinters))?.name : null) || stationName(st, stationNoOf(k, st))
+  const otherPrinter = prn && kotQ ? filteredKots.filter(k => atStation(k) && !atPick(k)) : []
   const stuck = (st ? st.list : []).filter(s => !pick || s.no === pick).map(s => {
-    const bad = openKots.filter(k => stationNoOf(k, st) === s.no && (k.print_status === 'failed' ||
+    const bad = openKots.filter(k => stationNoOf(k, st) === s.no && (s.no !== level || atPick(k)) && (k.print_status === 'failed' ||
       (['station', 'queued', 'printing'].includes(k.print_status) && nowTs - new Date(k.assigned_at || k.auto_at || k.created_at).getTime() > STUCK_MS)))
     if (!bad.length) return null
-    return { no: s.no, name: s.name, n: bad.length, nos: bad.slice(-4).map(k => k.kot_no).join(', ') + (bad.length > 4 ? ' …' : ''),
-      usb: bad.some(k => k.print_status === 'station'), desk: desks.find(d => d.station === s.no) || null }
+    // a printer that fails while others of the station work: they can take over
+    const act = listOf(s.no).filter(p => p.is_active !== false)
+    const down = act.filter(p => bad.some(k => k.kitchen_id === p.id))
+    const fine = act.filter(p => !down.includes(p) && !(isNet(p) && ['offline', 'paper_out'].includes(p.printer_status)))
+    return { no: s.no, name: s.name, n: bad.length, down: virtualOn(st) || !fine.length ? [] : down, fine, nos: bad.slice(-4).map(k => k.kot_no).join(', ') + (bad.length > 4 ? ' …' : ''),
+      names: down.map(p => p.name).join(' and '), usb: bad.some(k => k.print_status === 'station'), desk: desks.find(d => d.station === s.no) || null }
   }).filter(Boolean)
+
+  const offPrinters = !st || !kotMode ? [] : printers.filter(p => switchedOff(p) && (!pick || p.station_no === pick) && (!prn || p.id === prn))
+  async function goWithout(p, fine) {
+    if (!window.confirm(p.name + ' is not working?\n\nIts waiting KOTs and all new ones print on ' + fine.map(f => f.name).join(' and ') + '. When it works again, tap “Use ' + p.name + ' again”.')) return
+    setSwapping(true)
+    const e = await printWithout(eventData.id, p, fine)
+    setSwapping(false); setActionErr(e ? p.name + ' was not switched off: ' + e : '')
+    loadOrders(false)
+  }
+  async function backOn(p) {
+    setSwapping(true)
+    const e = await printerBack(p.id)
+    setSwapping(false); setActionErr(e ? 'Not saved: ' + e : '')
+    loadOrders(false)
+  }
 
   const CANCEL_REASONS = [
     'Item not available',
@@ -1020,7 +1055,7 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
           </div>
         )}
           {kotQ && <span style={{ fontSize:13, fontWeight:700, color: filteredKots.length ? '#15803D' : '#B91C1C' }}>
-            {filteredKots.length ? 'Showing KOT ' + kotQ + ' (any status). Tap Delivered on it.' : elsewhere.length ? 'KOT ' + kotQ + ' is at ' + elsewhere.map(n => stationName(st, n)).join(' and ') + '.' : 'No KOT with number ' + kotQ + '.'}
+            {filteredKots.length ? 'Showing KOT ' + kotQ + (otherPrinter.length ? ' of ' + [...new Set(otherPrinter.map(placeOf))].join(' and ') : '') + ' (any status). Tap Delivered on it.' : elsewhere.length ? 'KOT ' + kotQ + ' is at ' + elsewhere.map(n => stationName(st, n)).join(' and ') + '.' : 'No KOT with number ' + kotQ + '.'}
             {!filteredKots.length && elsewhere.length > 0 && <button data-testid="find-there" onClick={() => setLook({ ev: eventData.id, no: elsewhere[0] })}
               style={{ marginLeft:8, border:'1.5px solid #0F766E', background:'#fff', color:'#0F766E', borderRadius:9, padding:'5px 11px', fontSize:12.5, fontWeight:800, cursor:'pointer' }}>Show it</button>}</span>}
       </div>
@@ -1062,13 +1097,24 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
           {!virtualOn(st) && usbHere.map(s => <StationLaptop key={s.no} eventId={eventData.id} no={s.no} name={s.name} desk={desks.find(d => d.station === s.no) || null} small />)}
         </div>
       )}
+      {levelPrinters.length > 1 && <PrinterChips station={several && !home ? stationName(st, level) : ''} list={levelPrinters} value={prn} onPick={id => pickPrn(level, id)}
+        total={openAt(level)} openAt={id => openKots.filter(k => stationNoOf(k, st) === level && printerIdOf(k, levelPrinters) === id).length} />}
       {stuck.map(x => (
         <div key={x.no} role="alert" data-testid={'stuck-' + x.no} style={{ background:'#FEF2F2', border:'1.5px solid #FCA5A5', borderRadius:10, padding:'8px 12px', marginBottom:10, fontSize:13, fontWeight:700, color:'#B91C1C' }}>
           {x.name}: {x.n} KOT{x.n === 1 ? ' is' : 's are'} not printed ({x.nos}).{' '}
           {x.usb ? (x.desk ? 'Its laptop (' + (x.desk.label || 'station laptop') + ') is not printing: open the desk there and check its printer, or print this station on another laptop.'
             : st.list.length > 1 ? 'No laptop prints this station yet: sign in on its laptop with the login of ' + x.name + ', or tap “Print ' + x.name + ' on this laptop” there.'
               : 'Choose the laptop that prints it: open Live Orders on that laptop and tap “Print ' + x.name + ' on this laptop”.')
-            : 'Check the printer: power, paper, cable. When it answers again, these print by themselves.'}
+            : 'Check ' + (x.names || 'the printer') + ': power, paper, cable or Wi-Fi. When it answers again, these print by themselves.'}
+          {x.down.map(p => <button key={p.id} data-testid={'without-' + p.name} disabled={swapping} onClick={() => goWithout(p, x.fine)}
+            style={{ display:'block', marginTop:7, border:'none', borderRadius:9, background:'#B91C1C', color:'#fff', padding:'7px 13px', fontSize:13, fontWeight:800, cursor:'pointer' }}>
+            {p.name} is not working: print on {x.fine.map(f => f.name).join(' and ')}</button>)}
+        </div>
+      ))}
+      {offPrinters.map(p => (
+        <div key={p.id} role="status" data-testid={'off-' + p.name} style={{ display:'flex', alignItems:'center', gap:10, flexWrap:'wrap', background:'#FFFBEB', border:'1.5px solid #FCD34D', borderRadius:10, padding:'8px 12px', marginBottom:10, fontSize:13, fontWeight:700, color:'#92400E' }}>
+          <span style={{ flex:1, minWidth:200 }}>{p.name} is switched off for now: its KOTs print on {listOf(p.station_no).filter(f => f.is_active !== false).map(f => f.name).join(' and ') || 'no other printer'}.</span>
+          <button data-testid={'back-' + p.name} disabled={swapping} onClick={() => backOn(p)} style={{ border:'none', borderRadius:9, background:'#92400E', color:'#fff', padding:'7px 13px', fontSize:13, fontWeight:800, cursor:'pointer' }}>Use {p.name} again</button>
         </div>
       ))}
 
@@ -1089,7 +1135,7 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
       {(waiterFilter||tableFilter) && (
         <div style={{ background:'#FEF3C7', border:'1px solid #FCD34D', borderRadius:10, padding:'8px 14px', marginBottom:10, display:'flex', justifyContent:'space-between', alignItems:'center', fontSize:13 }}>
           <span style={{ fontWeight:700, color:'#92400E' }}>🔍 {waiterFilter&&<>Waiter: {waiters.find(w=>w.id===waiterFilter)?.name}</>}{waiterFilter&&tableFilter&&' · '}{tableFilter&&<>Table: {tableFilter}</>}
-            {tableElsewhere.length > 0 && <span data-testid="table-elsewhere"> · {tableElsewhere.length} more open at {[...new Set(tableElsewhere.map(k => stationName(st, stationNoOf(k, st))))].join(' and ')}</span>}</span>
+            {tableElsewhere.length > 0 && <span data-testid="table-elsewhere"> · {tableElsewhere.length} more open at {[...new Set(tableElsewhere.map(placeOf))].join(' and ')}</span>}</span>
           <button onClick={()=>{ setWaiterFilter(null); setTableFilter(null) }} style={{ background:'none', border:'none', color:'#92400E', fontWeight:700, cursor:'pointer' }}>Clear ✕</button>
         </div>
       )}

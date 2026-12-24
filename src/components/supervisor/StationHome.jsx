@@ -98,6 +98,24 @@ export function StationDeskBar({ eventId, st, home, helping, openAt, waiting, on
   )
 }
 
+/* Several printers at one station: this screen shows all of them, or one (a tablet beside a
+   printer: only what came out there, to tap Delivered quickly). Each device remembers it. */
+export function PrinterChips({ station, list, value, onPick, openAt, total }) {
+  const chip = on => ({ border:'1.5px solid ' + (on ? '#0F766E' : 'var(--line)'), background: on ? '#0F766E' : '#fff', color: on ? '#fff' : 'var(--ink)',
+    borderRadius:12, padding:'6px 16px', fontSize:14, fontWeight:900, cursor:'pointer', whiteSpace:'nowrap', lineHeight:1.25, textAlign:'center' })
+  const one = (id, name, n, off) => (
+    <button key={id || 'all'} data-testid={'prn-' + (id ? name : 'all')} aria-pressed={(value || null) === id} onClick={() => onPick(id)} style={chip((value || null) === id)}>
+      {name}{off ? ' (off)' : ''}<span style={{ display:'block', fontSize:11.5, fontWeight:700, opacity:0.85 }}>{openWords(n)}</span></button>
+  )
+  return (
+    <div data-testid="printer-chips" style={{ display:'flex', alignItems:'center', gap:8, flexWrap:'wrap', background:'#fff', borderRadius:12, padding:'8px 12px', marginBottom:10, boxShadow:'var(--shadow)' }}>
+      <span style={{ fontSize:13, fontWeight:900, color:'#0F172A' }}>🖨 {station ? station + ':' : 'This screen shows'}</span>
+      {one(null, 'All printers', total)}
+      {list.map(p => one(p.id, p.name, openAt(p.id), p.is_active === false))}
+    </div>
+  )
+}
+
 /* ---- Control › KOT printing › Station logins -------------------------------- */
 
 export function StationLogins({ ev, st, tick, style }) {
