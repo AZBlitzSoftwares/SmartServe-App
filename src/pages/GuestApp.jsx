@@ -697,10 +697,13 @@ export default function GuestApp() {
     // Read the table's held cart fresh rather than trusting the grid's last
     // poll - another captain may have added to it thirty seconds ago.
     let items = heldCarts[n]?.items || []
+    // this tablet's own last save or clear first (a slow network: at most 2.5 seconds)
+    await Promise.race([cartWriteRef.current, new Promise(r => setTimeout(r, 2500))])
     try {
-      const { data } = await supabase.from('table_carts')
+      const { data, error } = await supabase.from('table_carts')
         .select('items').eq('event_id', eventData.id).eq('table_number', n).maybeSingle()
-      if (data && Array.isArray(data.items)) items = data.items
+      // no row = nothing held, whatever the grid showed a few seconds ago
+      if (!error) items = Array.isArray(data?.items) ? data.items : []
     } catch (e) { /* fall back to what the grid had */ }
     if (!stillSignedIn()) return
 
@@ -742,13 +745,21 @@ export default function GuestApp() {
   // would otherwise fire six writes, and the last one is the only one that
   // matters.
   const cartSaveRef = useRef(null)
+  // v2.29.1: saves and clears of the held cart go to the server one after the
+  // other. A save still on its way when the order went out could arrive after
+  // the clear, and the dishes just sent were back in the table's cart.
+  const cartWriteRef = useRef(Promise.resolve())
+  const queueCartWrite = job => {
+    const run = cartWriteRef.current.then(job).catch(() => { /* a lost save is recoverable; the captain still has it */ })
+    cartWriteRef.current = run
+    return run
+  }
   useEffect(() => {
     if (!captain || captainTable == null || !eventData?.id) return
     if (cartSaveRef.current) clearTimeout(cartSaveRef.current)
     const snapshot = cart
     const t = captainTable
-    cartSaveRef.current = setTimeout(async () => {
-      try {
+    cartSaveRef.current = setTimeout(() => queueCartWrite(async () => {
         if (!snapshot.length) {
           // ss-multi-kitchen: only ever clear this captain's own held cart
           if (eventData?.multi_kitchen) {
@@ -767,23 +778,21 @@ export default function GuestApp() {
             updated_at: new Date().toISOString()
           }, { onConflict: 'event_id,table_number' })
         }
-      } catch (e) { /* a lost save is recoverable; the captain still has it */ }
-    }, 700)
+    }), 700)
     return () => { if (cartSaveRef.current) clearTimeout(cartSaveRef.current) }
   }, [cart, captainTable, captain?.id, eventData?.id])
 
   async function clearHeldCart(tableNum) {
     if (!eventData?.id || tableNum == null) return
-    try {
+    // the order is out: a save of that cart still waiting is dropped, one on its way is waited for
+    if (cartSaveRef.current) clearTimeout(cartSaveRef.current)
+    const mine = eventData?.multi_kitchen && captainRef.current ? captainRef.current.id : null
+    await queueCartWrite(async () => {
+      let q = supabase.from('table_carts').delete().eq('event_id', eventData.id).eq('table_number', tableNum)
       // ss-multi-kitchen: only this captain's own held cart
-      if (eventData?.multi_kitchen && captainRef.current) {
-        await supabase.from('table_carts').delete()
-          .eq('event_id', eventData.id).eq('table_number', tableNum).eq('captain_id', captainRef.current.id)
-      } else {
-        await supabase.from('table_carts').delete()
-          .eq('event_id', eventData.id).eq('table_number', tableNum)
-      }
-    } catch (e) {}
+      if (mine) q = q.eq('captain_id', mine)
+      await q
+    })
     setHeldCarts(prev => { const next = { ...prev }; delete next[tableNum]; return next })
   }
 
