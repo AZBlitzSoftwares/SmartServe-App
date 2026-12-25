@@ -215,7 +215,7 @@ const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, st
   )
 })
 
-const BUILD_VERSION = 'v2.29.1 \u00B7 2026-12-25'
+const BUILD_VERSION = 'v2.29.2 \u00B7 2026-12-25'
 // this device's Live Orders tab (new / assigned)
 const LIVE_TAB_KEY = 'ss_live_tab'
 
@@ -850,9 +850,17 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
   const tableElsewhere = (home && pick || prn) && tableFilter != null ? openKots.filter(k => k.table_number === tableFilter && !atPick(k)) : []
   const placeOf = k => (level && stationNoOf(k, st) === level ? levelPrinters.find(p => p.id === printerIdOf(k, levelPrinters))?.name : null) || stationName(st, stationNoOf(k, st))
   const otherPrinter = prn && kotQ ? filteredKots.filter(k => atStation(k) && !atPick(k)) : []
+  // A rush: a network printer has a line of slips but goes on printing. That is busy, not broken
+  // (a slip came out in the last 20 s and it answers): no alarm, only how many are waiting.
+  const netIds = new Set(st ? printers.filter(p => isNet(p) && !['offline', 'paper_out'].includes(p.printer_status)).map(p => p.id) : [])
+  const lastOut = new Map()
+  for (const k of openKots) if (netIds.has(k.kitchen_id) && k.print_status === 'printed' && k.printed_at) lastOut.set(k.kitchen_id, Math.max(lastOut.get(k.kitchen_id) || 0, new Date(k.printed_at).getTime()))
+  const printing = id => nowTs - (lastOut.get(id) || 0) < STUCK_MS
+  const late = k => ['station', 'queued', 'printing'].includes(k.print_status) && nowTs - new Date(k.assigned_at || k.auto_at || k.created_at).getTime() > STUCK_MS
+  const busyPrinters = virtualOn(st) ? [] : [...lastOut.keys()].filter(printing).map(id => ({ p: printers.find(x => x.id === id), n: openKots.filter(k => k.kitchen_id === id && ['queued', 'printing'].includes(k.print_status)).length,
+    late: openKots.some(k => k.kitchen_id === id && late(k)) })).filter(b => b.late && (!pick || b.p.station_no === pick) && (!prn || b.p.id === prn))
   const stuck = (st ? st.list : []).filter(s => !pick || s.no === pick).map(s => {
-    const bad = openKots.filter(k => stationNoOf(k, st) === s.no && (s.no !== level || atPick(k)) && (k.print_status === 'failed' ||
-      (['station', 'queued', 'printing'].includes(k.print_status) && nowTs - new Date(k.assigned_at || k.auto_at || k.created_at).getTime() > STUCK_MS)))
+    const bad = openKots.filter(k => stationNoOf(k, st) === s.no && (s.no !== level || atPick(k)) && (k.print_status === 'failed' || (late(k) && !printing(k.kitchen_id))))
     if (!bad.length) return null
     // a printer that fails while others of the station work: they can take over
     const act = listOf(s.no).filter(p => p.is_active !== false)
@@ -1110,6 +1118,10 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
             style={{ display:'block', marginTop:7, border:'none', borderRadius:9, background:'#B91C1C', color:'#fff', padding:'7px 13px', fontSize:13, fontWeight:800, cursor:'pointer' }}>
             {p.name} is not working: print on {x.fine.map(f => f.name).join(' and ')}</button>)}
         </div>
+      ))}
+      {busyPrinters.map(({ p, n }) => (
+        <div key={p.id} role="status" data-testid={'busy-' + p.name} style={{ background:'#FFFBEB', border:'1.5px solid #FCD34D', borderRadius:10, padding:'8px 12px', marginBottom:10, fontSize:13, fontWeight:700, color:'#92400E' }}>
+          {p.name} is printing, {n} slip{n === 1 ? '' : 's'} waiting. Nothing to do: they come out one after the other.</div>
       ))}
       {offPrinters.map(p => (
         <div key={p.id} role="status" data-testid={'off-' + p.name} style={{ display:'flex', alignItems:'center', gap:10, flexWrap:'wrap', background:'#FFFBEB', border:'1.5px solid #FCD34D', borderRadius:10, padding:'8px 12px', marginBottom:10, fontSize:13, fontWeight:700, color:'#92400E' }}>
