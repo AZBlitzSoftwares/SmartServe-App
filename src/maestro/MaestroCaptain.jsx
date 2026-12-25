@@ -378,6 +378,9 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
 
   // ----------------------------------------------------------- saving (no Save button)
   const sending = useRef(new Set())     // outbox lines being sent right now
+  // v2.29.3: the saved dish of each outbox line. A Pick up tapped in the instant the save is
+  // answered still sees the line as unsaved (the screen is not drawn again yet).
+  const savedAs = useRef(new Map())
   function flush(now = false) {
     for (const o of outRef.current) {
       if (sending.current.size >= SENDING_MAX) break
@@ -411,6 +414,7 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
         setOutbox(list => list.filter(x => x.ref !== o.ref))
       } else {
         const fire = cur()?.fire
+        if (ids.length) savedAs.current.set(o.ref, ids)
         setOutbox(list => list.map(x => (x.ref === o.ref ? { ...x, ids: ids.length ? ids : ['none'], err: null, sentAt: Date.now() } : x)))
         if (fire && ids.length) fireIds(ids, fire, o.ref + '-f')
         seatFirst(o.cover, t)
@@ -471,9 +475,10 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
   // ✕ on a line of the order that is still being saved
   async function minusLine(o) {
     // sent already, saved or not: settled with the server first (saved once, then taken off)
-    if (!o.ids && o.sent) { setOutbox(list => list.map(x => (x.ref === o.ref ? { ...x, cancel: true, nextAt: 0 } : x))); flush(); return }
+    const ids = o.ids || savedAs.current.get(o.ref)
+    if (!ids && o.sent) { setOutbox(list => list.map(x => (x.ref === o.ref ? { ...x, cancel: true, nextAt: 0 } : x))); flush(); return }
     setOutbox(list => list.filter(x => x.ref !== o.ref))
-    if (o.ids) { await takeOff(o.ids); liveQ.reload() }
+    if (ids) { await takeOff(ids); liveQ.reload() }
   }
   // − on a dish: the last one of it not fired yet comes off
   async function minusDish(d) {
@@ -547,7 +552,8 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
   }
   // Pick up on a line of the order that is still being saved: it goes right after
   function fireLine(o, label) {
-    if (o.ids && o.ids[0] !== 'none') { fireIds(o.ids, label, o.ref + '-f'); return }
+    const ids = o.ids || savedAs.current.get(o.ref)
+    if (ids && ids[0] !== 'none') { fireIds(ids, label, o.ref + '-f'); return }
     setOutbox(list => list.map(x => (x.ref === o.ref ? { ...x, fire: label, fireAt: Date.now() } : x)))
     flush(true)
   }

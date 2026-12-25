@@ -204,7 +204,7 @@ export function createStation({ eventId, onLog = () => {} }) {
     changed()
   }
 
-  /* Operating stations (guest and captain events): several printers from one laptop. Each printer
+  /* Operating stations (guest and captain events) and Maestro: several printers from one laptop. Each printer
      has its own queue, so a slow printer, or one that is switched off, never holds up the others.
      The printers are also asked every 10 s whether they are there: Control shows Online / Offline,
      and what failed on a printer goes out again by itself when it is back (hub_printer_status). */
@@ -346,8 +346,10 @@ export function createStation({ eventId, onLog = () => {} }) {
   stats.notice = null
   changed()
   // switched on (or still on after a reload): hold the event, unless another laptop prints
-  const kind = supabase.from('events').select('stations').eq('id', eventId).maybeSingle()
-    .then(({ data }) => { wide = stationsOn(data?.stations) }, () => {})
+  // v2.29.3: a Maestro event too has a queue per printer. One slip at a time for all kitchens
+  // together made every kitchen wait for the others.
+  const kind = supabase.from('events').select('*').eq('id', eventId).maybeSingle()
+    .then(({ data }) => { wide = stationsOn(data?.stations) || data?.maestro === true }, () => {})
   kind.then(() => takeStation(eventId)).then(r => {
     if (stopped) return
     if (r.ok) { ready = true; round(); return }
