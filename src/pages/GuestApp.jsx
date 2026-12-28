@@ -1283,7 +1283,7 @@ export default function GuestApp() {
       {appState === 'status' && (
         <OrderStatus tableData={tableData} eventData={eventData}
           tableNumber={tableNumber} activeOrders={activeOrders} doneOrders={doneOrders} activeHelp={activeHelp}
-          onBack={() => goTo('menu')} onChanged={loadActiveOrders} />
+          onBack={() => goTo('menu')} />
       )}
       {cartCount > 0 && appState === 'menu' && (
         <CartDrawer cart={cart} tableData={tableData} eventData={eventData}

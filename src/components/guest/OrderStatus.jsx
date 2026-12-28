@@ -2,9 +2,8 @@ import { useState, useEffect } from 'react'
 import { supabase } from '../../lib/supabase'
 import { Loc, Bi } from '../MenuLang'
 import { useLocal } from '../menuLangCtx'
-import ItemCancelSheet from './ItemCancelSheet'
 import { NoteTag } from './DishNoteSheet'
-import { splitLines, liveCount, byDish } from '../../lib/itemCancel'
+import { splitLines, byDish } from '../../lib/itemCancel'
 
 function mapStatus(raw) {
   if (!raw) return 'placed'
@@ -85,10 +84,9 @@ function OrderCard({ order, onCancel, now }) {
     : ['placed','on_the_way','delivered']
   const currentIdx = statuses.indexOf(status)
   const orderId = order?.id ? '#' + String(order.id).slice(-6).toUpperCase() : '#------'
-  // still coming, and the dishes cancelled from it (struck through)
+  // still coming, and the dishes cancelled from it (struck through; the desk can cancel one KOT)
   const { live: items, cut } = splitLines(order?.order_items, order?.status)
   items.sort(byDish); cut.sort(byDish)
-  const several = liveCount(order?.order_items) > 1
   const L = useLocal()
 
   return (
@@ -165,15 +163,16 @@ function OrderCard({ order, onCancel, now }) {
         </div>
       )}
 
-      {/* Until it is delivered. Once a waiter is on the way the guest is told
+      {/* Always the whole order: one Yes / No, no choosing of dishes (v2.30).
+          Until it is delivered. Once a waiter is on the way the guest is told
           it may still arrive (see the confirm box). */}
       {(status === 'placed' || status === 'on_the_way') && (
         <button data-testid="cancel-order"
-          onClick={() => onCancel(order, several)}
+          onClick={() => onCancel(order)}
           style={{ width:'100%', marginTop:8, background:'transparent',
             border:'1.5px solid #FECACA', borderRadius:10, padding:'10px',
             fontSize:13, fontWeight:700, color:'#DC2626', cursor:'pointer' }}>
-          {several ? '✕ Cancel Order or Dishes' : '✕ Cancel Order'}
+          ✕ Cancel Order
         </button>
       )}
     </div>
@@ -222,12 +221,11 @@ function Header({ tableNumber, onBack }) {
   )
 }
 
-export default function OrderStatus({ activeOrders, doneOrders, activeHelp, tableNumber, onBack, onChanged }) {
+export default function OrderStatus({ activeOrders, doneOrders, activeHelp, tableNumber, onBack }) {
   const orders = Array.isArray(activeOrders) ? activeOrders.filter(Boolean) : []
   const done   = Array.isArray(doneOrders)   ? doneOrders.filter(Boolean)   : []
   const help   = Array.isArray(activeHelp)   ? activeHelp.filter(Boolean)   : []
   const [confirm, setConfirm] = useState(null)       // the order in the Yes/No cancel box
-  const [sheet, setSheet] = useState(null)           // the order in the "which dishes?" sheet
   const [notice, setNotice] = useState(null)         // { title, text } - styled replacement for alert()
   const [busy, setBusy] = useState(false)
   const now = useNow(orders.length > 0)
@@ -306,8 +304,7 @@ export default function OrderStatus({ activeOrders, doneOrders, activeHelp, tabl
         {orders.length} active {orders.length === 1 ? 'order' : 'orders'}
       </div>
       {orders.map(o => (
-        <OrderCard key={o.id} order={o} now={now}
-          onCancel={(o, several) => several ? setSheet(o) : setConfirm(o)} />
+        <OrderCard key={o.id} order={o} now={now} onCancel={o => setConfirm(o)} />
       ))}
       {doneList}
       <button onClick={onBack} style={{ width:'100%', marginTop:6, background:'#1A0A0A',
@@ -351,19 +348,6 @@ export default function OrderStatus({ activeOrders, doneOrders, activeHelp, tabl
         </div>
       )}
       {body}
-
-      {sheet && (
-        <ItemCancelSheet order={sheet} mode="guest"
-          onClose={() => setSheet(null)}
-          // database not updated yet: the whole order, as before
-          onWhole={() => { setConfirm(sheet); setSheet(null) }}
-          onDone={r => {
-            setSheet(null)
-            if (r.order_cancelled) { if (onBack) onBack(); return }
-            if (onChanged) onChanged()
-            setNotice({ title:'Cancelled', text: r.names.join(', ') + ' cancelled.' + (r.restComing ? ' The rest of your order is still coming.' : '') })
-          }} />
-      )}
 
       {confirm && (
         <Modal>
