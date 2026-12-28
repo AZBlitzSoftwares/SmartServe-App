@@ -6,6 +6,7 @@ import { AutoAssignBadge } from './AutoAssign'
 import { watchChanges } from '../../lib/liveRev'
 import { splitLines, liveCount } from '../../lib/itemCancel'
 import { getDeviceId } from '../../lib/deviceId'
+import { autoOffHere } from '../../lib/printStation'
 import { useStations, useStationDesks, stationNoOf, stationName, pickedStation, savePickedStation, isUsb, isNet, virtualOn, virtualUrl, setVirtual, homeStation, saveHomeStation, printHomeByItself, touchOnly, usePrinterPick, printerIdOf, switchedOff, printWithout, printerBack } from '../../lib/stations'
 import { StationQuestion, StationDeskBar, PrinterChips } from './StationHome'
 import { NetPrintLine } from './NetPrinters'
@@ -13,6 +14,8 @@ import { StationLaptop } from './StationPrint'
 
 // A waiter who has had an order this long without delivering it shows DELAY
 const DELAY_MIN = 5
+// v2.31: a KOT open this long is not "slow" any more: its slip was lost, or Delivered was not tapped
+const LATE_MIN = 20
 
 /* The running clock on each card. Only these little clocks change every
    second; the rest of the screen is redrawn when an order changes (and every
@@ -108,6 +111,18 @@ function WaiterPicker({ waiters, busyOf, title, sub, current, allowNone, onPick,
   )
 }
 
+/* Print KOT / Print help slip. v2.31: a tap shows at once and blocks the button for 6 seconds
+   (in a rush the same KOT was printed again up to 14 times), and a KOT says when it printed last. */
+function PrintAgain({ label, kot, go }) {
+  const [sent, setSent] = useState(false)
+  useEffect(() => { if (!sent) return; const t = setTimeout(() => setSent(false), 6000); return () => clearTimeout(t) }, [sent])
+  const last = kot?.printed_at && kot.print_status === 'printed' ? new Date(kot.printed_at).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) : ''
+  return (
+    <button data-testid="print-again" disabled={sent} onClick={() => { setSent(true); go() }} style={sent ? { background:'#DCFCE7', borderColor:'#86EFAC', color:'#15803D' } : undefined}>
+      {sent ? '✓ Sent to the printer' : <>🖨 {label}{last ? <span style={{ fontWeight:600, opacity:0.75 }}> (last {last})</span> : null}</>}</button>
+  )
+}
+
 /* One card on Live Orders. Drawn again only when its own record, state or
    waiter changes (memo): with 150+ cards on a slow tablet, redrawing them all
    for every tap or new order is what made Delivered take seconds. The buttons
@@ -200,7 +215,8 @@ const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, st
             <div className="ln cut" key={'c' + k}><span style={{ fontWeight:600, textDecoration:'line-through', color:'#94A3B8' }}>{nameOf(li)}</span><span style={{ color:'#DC2626', fontWeight:800 }}>x{li.quantity} cancelled{li.by ? ' · ' + li.by : ''}</span></div>
           ))}
           <div className="btns">
-            <button onClick={() => isSos ? act.current.printHelpKOT(rec) : isKot ? act.current.reprintKot(rec) : act.current.printKOT(rec)}>🖨 {isSos ? 'Print help slip' : 'Print KOT'}</button>
+            <PrintAgain label={isSos ? 'Print help slip' : 'Print KOT'} kot={isKot ? rec : null}
+              go={() => isSos ? act.current.printHelpKOT(rec) : isKot ? act.current.reprintKot(rec) : act.current.printKOT(rec)} />
             {(st === 'progress' || st === 'delay') && <button onClick={() => act.current.openPicker(isSos ? 'sos' : isKot ? 'kot' : 'order', rec)}>{auto ? 'Assign waiter' : 'Change waiter'}</button>}
             {isKot && rec.status === 'open' && act.current.moveTargets(rec).map(t => (
               <button key={t.no} data-testid={'move-' + t.no} onClick={() => act.current.moveKot(rec, t)}>→ {t.name}</button>
@@ -215,7 +231,7 @@ const Card = memo(function Card({ id, kind, rec, st, open, w, tOn, busy, prn, st
   )
 })
 
-const BUILD_VERSION = 'v2.30 \u00B7 2026-12-28'
+const BUILD_VERSION = 'v2.31 \u00B7 2026-12-29'
 // this device's Live Orders tab (new / assigned)
 const LIVE_TAB_KEY = 'ss_live_tab'
 
@@ -249,6 +265,7 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
   const [expandedRow, setExpandedRow] = useState(null)
   // Handlers run before the reload lands, so they read the count from here
   const timelineRef = useRef(0)
+  const [onlyLate, setOnlyLate] = useState(false)   // only the KOTs open for LATE_MIN minutes
   const [nowTs, setNowTs] = useState(Date.now())
   // DELAY and "n min with waiter" are whole minutes: 15 s is plenty (the clocks tick on their own)
   useEffect(() => { const t = setInterval(() => setNowTs(Date.now()), 15000); return () => clearInterval(t) }, [])
@@ -817,7 +834,10 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
     return since >= DELAY_MIN ? 'delay' : 'progress'
   }
   const RANK = { newlate: 0, new: 0, delay: 1, progress: 2, done: 3, void: 4 }
-  const timelineAll = [
+  const lateList = !kotMode ? [] : kots.filter(k => k.status === 'open' && !hiddenNow('kot-' + k.id) && atPick(k) && nowTs - new Date(k.created_at).getTime() >= LATE_MIN * 60000)
+    .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
+  const showLate = onlyLate && lateList.length > 0 && !kotQ
+  const timelineAll = showLate ? lateList.map(k => ({ kind:'kot', at:k.created_at, kot:k, st:cardState(k, false, true) })) : [
     ...filteredSOS.map(r => ({ kind:'sos', at:r.created_at, sos:r, st:cardState(r, true) })),
     ...filteredOrders.map(o => ({ kind:'order', at:o.created_at, order:o, st:cardState(o, false) })),
     ...filteredKots.map(k => ({ kind:'kot', at:k.created_at, kot:k, st:cardState(k, false, true) })),
@@ -827,9 +847,9 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
   // New / Assigned: the same open list, split (the KOT finder shows its KOT on any tab)
   const isNewRow = r => r.st === 'new' || r.st === 'newlate'
   const isAssignedRow = r => r.st === 'progress' || r.st === 'delay'
-  const countNew = filter === 'active' && !kotQ ? timelineAll.filter(isNewRow).length : null
-  const countAssigned = filter === 'active' && !kotQ ? timelineAll.filter(isAssignedRow).length : null
-  const timeline = filter !== 'active' || kotQ ? timelineAll : timelineAll.filter(tab === 'new' ? isNewRow : isAssignedRow)
+  const countNew = filter === 'active' && !kotQ && !showLate ? timelineAll.filter(isNewRow).length : null
+  const countAssigned = filter === 'active' && !kotQ && !showLate ? timelineAll.filter(isAssignedRow).length : null
+  const timeline = filter !== 'active' || kotQ || showLate ? timelineAll : timelineAll.filter(tab === 'new' ? isNewRow : isAssignedRow)
   // what is left to act on under the filters: both New and Assigned (a table
   // filter stays while that table still has a new order on the other tab)
   timelineRef.current = timelineAll.length
@@ -866,11 +886,15 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
     const act = listOf(s.no).filter(p => p.is_active !== false)
     const down = act.filter(p => bad.some(k => k.kitchen_id === p.id))
     const fine = act.filter(p => !down.includes(p) && !(isNet(p) && ['offline', 'paper_out'].includes(p.printer_status)))
-    return { no: s.no, name: s.name, n: bad.length, down: virtualOn(st) || !fine.length ? [] : down, fine, nos: bad.slice(-4).map(k => k.kot_no).join(', ') + (bad.length > 4 ? ' …' : ''),
+    const net = act.filter(isNet)
+    // every network printer of the station silent at once: the network between, not the printers
+    const cut = !virtualOn(st) && net.length > 1 && net.every(p => p.printer_status === 'offline')
+    return { cut, all: net.length, no: s.no, name: s.name, n: bad.length, down: virtualOn(st) || !fine.length ? [] : down, fine, nos: bad.slice(-4).map(k => k.kot_no).join(', ') + (bad.length > 4 ? ' …' : ''),
       names: down.map(p => p.name).join(' and '), usb: bad.some(k => k.print_status === 'station'), desk: desks.find(d => d.station === s.no) || null }
   }).filter(Boolean)
 
   const offPrinters = !st || !kotMode ? [] : printers.filter(p => switchedOff(p) && (!pick || p.station_no === pick) && (!prn || p.id === prn))
+  const autoOff = offPrinters.length ? autoOffHere(eventData?.id) : {}
   async function goWithout(p, fine) {
     if (!window.confirm(p.name + ' is not working?\n\nIts waiting KOTs and all new ones print on ' + fine.map(f => f.name).join(' and ') + '. When it works again, tap “Use ' + p.name + ' again”.')) return
     setSwapping(true)
@@ -948,6 +972,14 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
     const { data } = await kotRpc('ss_kot_reprint', { p_kot_id: k.id }, { p_device: getDeviceId() })
     if (data === 'desk' || (!k.kitchen_id && data !== 'station')) printKotSlip(k)
     loadOrders(false)
+  }
+
+  const netLate = lateList.filter(k => k.kitchen_id && k.print_status === 'printed' && printers.some(p => p.id === k.kitchen_id && isNet(p)))
+  async function reprintLate() {
+    if (!window.confirm('Print ' + netLate.length + ' KOT' + (netLate.length === 1 ? '' : 's') + ' again?\n\nEach slip says PRINTED AGAIN and how long the table has been waiting.')) return
+    setSwapping(true)
+    for (const k of netLate) await kotRpc('ss_kot_reprint', { p_kot_id: k.id }, { p_device: getDeviceId() })
+    setSwapping(false); loadOrders(false)
   }
 
   // Open the pick list for an order, a help request or a KOT
@@ -1110,22 +1142,29 @@ export default function KOTDashboard({ eventData, station = 0, isAdmin = false, 
       {stuck.map(x => (
         <div key={x.no} role="alert" data-testid={'stuck-' + x.no} style={{ background:'#FEF2F2', border:'1.5px solid #FCA5A5', borderRadius:10, padding:'8px 12px', marginBottom:10, fontSize:13, fontWeight:700, color:'#B91C1C' }}>
           {x.name}: {x.n} KOT{x.n === 1 ? ' is' : 's are'} not printed ({x.nos}).{' '}
-          {x.usb ? (x.desk ? 'Its laptop (' + (x.desk.label || 'station laptop') + ') is not printing: open the desk there and check its printer, or print this station on another laptop.'
+          {x.cut ? 'None of the ' + x.all + ' printers answers, so it is the network, not the printers: check the cable and power of the switch, router or extender they are connected to. The slips print by themselves when it is back. Until then read the KOTs out from this screen.' : x.usb ? (x.desk ? 'Its laptop (' + (x.desk.label || 'station laptop') + ') is not printing: open the desk there and check its printer, or print this station on another laptop.'
             : st.list.length > 1 ? 'No laptop prints this station yet: sign in on its laptop with the login of ' + x.name + ', or tap “Print ' + x.name + ' on this laptop” there.'
               : 'Choose the laptop that prints it: open Live Orders on that laptop and tap “Print ' + x.name + ' on this laptop”.')
-            : 'Check ' + (x.names || 'the printer') + ': power, paper, cable or Wi-Fi. When it answers again, these print by themselves.'}
+            : 'Check ' + (x.names || 'the printer') + ': power, paper, cable or Wi-Fi. ' + (x.down.length ? 'If it does not answer, these move to another printer by themselves in a few seconds.' : 'When it answers again, these print by themselves.')}
           {x.down.map(p => <button key={p.id} data-testid={'without-' + p.name} disabled={swapping} onClick={() => goWithout(p, x.fine)}
             style={{ display:'block', marginTop:7, border:'none', borderRadius:9, background:'#B91C1C', color:'#fff', padding:'7px 13px', fontSize:13, fontWeight:800, cursor:'pointer' }}>
             {p.name} is not working: print on {x.fine.map(f => f.name).join(' and ')}</button>)}
         </div>
       ))}
+      {lateList.length > 0 && filter === 'active' && !kotQ && (
+        <div role="alert" data-testid="late-kots" style={{ display:'flex', alignItems:'center', gap:10, flexWrap:'wrap', background:'#FFF7ED', border:'1.5px solid #FB923C', borderRadius:10, padding:'8px 12px', marginBottom:10, fontSize:13, fontWeight:700, color:'#9A3412' }}>
+          <span style={{ flex:1, minWidth:220 }}>⏰ {lateList.length} KOT{lateList.length === 1 ? ' has' : 's have'} been open for more than {LATE_MIN} minutes. Longest: {lateList[0].kot_no}, table {lateList[0].table_number}, {Math.floor((nowTs - new Date(lateList[0].created_at).getTime()) / 60000)} min. Served already? Tap Delivered. Slip lost? Print it again.</span>
+          <button data-testid="late-show" onClick={() => setOnlyLate(v => !v)} style={{ border:'none', borderRadius:9, background:'#9A3412', color:'#fff', padding:'7px 13px', fontSize:13, fontWeight:800, cursor:'pointer' }}>{showLate ? 'Show all KOTs' : 'Show ' + (lateList.length === 1 ? 'it' : 'them')}</button>
+          {showLate && netLate.length > 0 && <button data-testid="late-print" disabled={swapping} onClick={reprintLate} style={{ border:'1.5px solid #9A3412', borderRadius:9, background:'#fff', color:'#9A3412', padding:'6px 12px', fontSize:13, fontWeight:800, cursor:'pointer' }}>🖨 Print {netLate.length === 1 ? 'it' : 'these ' + netLate.length} again</button>}
+        </div>
+      )}
       {busyPrinters.map(({ p, n }) => (
         <div key={p.id} role="status" data-testid={'busy-' + p.name} style={{ background:'#FFFBEB', border:'1.5px solid #FCD34D', borderRadius:10, padding:'8px 12px', marginBottom:10, fontSize:13, fontWeight:700, color:'#92400E' }}>
           {p.name} is printing, {n} slip{n === 1 ? '' : 's'} waiting. Nothing to do: they come out one after the other.</div>
       ))}
       {offPrinters.map(p => (
         <div key={p.id} role="status" data-testid={'off-' + p.name} style={{ display:'flex', alignItems:'center', gap:10, flexWrap:'wrap', background:'#FFFBEB', border:'1.5px solid #FCD34D', borderRadius:10, padding:'8px 12px', marginBottom:10, fontSize:13, fontWeight:700, color:'#92400E' }}>
-          <span style={{ flex:1, minWidth:200 }}>{p.name} is switched off for now: its KOTs print on {listOf(p.station_no).filter(f => f.is_active !== false).map(f => f.name).join(' and ') || 'no other printer'}.</span>
+          <span style={{ flex:1, minWidth:200 }}>{autoOff[p.id] ? p.name + ' does not answer, so its KOTs print on ' : p.name + ' is switched off for now: its KOTs print on '}{listOf(p.station_no).filter(f => f.is_active !== false).map(f => f.name).join(' and ') || 'no other printer'}.{autoOff[p.id] ? ' It is used again by itself half a minute after it answers.' : ''}</span>
           <button data-testid={'back-' + p.name} disabled={swapping} onClick={() => backOn(p)} style={{ border:'none', borderRadius:9, background:'#92400E', color:'#fff', padding:'7px 13px', fontSize:13, fontWeight:800, cursor:'pointer' }}>Use {p.name} again</button>
         </div>
       ))}

@@ -336,9 +336,23 @@ function kotNoBox(r, job) {
   r.size(1).reverse(false).bold(false).align('left');
 }
 
-function buildOrder(job, { backup, now }) {
+// v2.31: a slip that is late, printed again or moved from another printer says so on its first
+// lines (src/lib/printStation.js), big, white on black.
+function topBanner(r, lines) {
+  if (!lines || !lines.length) return;
+  const cols = WIDTH / 2;
+  r.align('center').bold(true).reverse(true).size(2);
+  for (const t of lines) for (const l of wrap(t, cols - 2)) {
+    const pad = Math.max(0, cols - l.length);
+    r.line(' '.repeat(Math.floor(pad / 2)) + l + ' '.repeat(Math.ceil(pad / 2)));
+  }
+  r.size(1).reverse(false).bold(false).align('left').line();
+}
+
+function buildOrder(job, { backup, now, banner }) {
   const r = new Receipt();
   const items = parseItems(job.items);
+  topBanner(r, banner);
   kitchenHeader(r, job, backup, true);
   tableBlock(r, job, toDate(job.created_at, now));
   itemLines(r, items, { big: true });
@@ -544,12 +558,13 @@ function buildMaestroCancel(job, { backup, now }) {
  * @param job      a row from hub_claim_kots (kind: order | cancel | test)
  * @param printer  "192.168.1.104:9100" - shown on test prints
  * @param backup   true when this goes to the backup printer
+ * @param banner   first lines of a slip that is not a fresh one: ['PRINTED AGAIN', 'WAITING 26 MIN']
  */
-export function buildKot(job, { printer = '', backup = false, now = new Date() } = {}) {
+export function buildKot(job, { printer = '', backup = false, now = new Date(), banner = null } = {}) {
   const kind = job?.kind || 'order';
   if (kind === 'test') return buildTest(job, { printer, now });
   if (kind === 'cancel') return isMaestro(job) ? buildMaestroCancel(job, { backup, now }) : buildCancel(job, { backup, now });
-  return isMaestro(job) ? buildMaestro(job, { backup, now }) : buildOrder(job, { backup, now });
+  return isMaestro(job) ? buildMaestro(job, { backup, now }) : buildOrder(job, { backup, now, banner });
 }
 
 // ---------------------------------------------------------------------------

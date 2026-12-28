@@ -77,10 +77,11 @@ export default function CaptainTableGrid({ eventData, captain, heldCarts, onPick
   async function load() {
     if (!eventData?.id) { setLoading(false); return }
     try {
-      const { data } = await supabase.from('orders')
+      const { data, error } = await supabase.from('orders')
         .select('id, tables(table_number)')
         .eq('event_id', eventData.id)
         .in('status', ['pending', 'placed', 'in_progress'])
+      if (error || !data) { setLoading(false); return }   // no answer: keep the colours, do not turn every table green
       const m = {}
       ;(data || []).forEach(o => {
         const n = o.tables?.table_number

@@ -38,9 +38,18 @@ async function put(order) {
   })
 }
 
+// Who wants to know what still waits here (the captain's "not sent yet" line)
+const watchers = new Set()
+export function watchPending(fn) {
+  watchers.add(fn)
+  getPendingOrders().then(fn, () => {})
+  return () => watchers.delete(fn)
+}
+
 async function mirror() {
   try {
     const list = await getPendingOrders()
+    for (const f of watchers) f(list)
     if (list.length) localStorage.setItem(MIRROR, JSON.stringify(list))
     else localStorage.removeItem(MIRROR)
   } catch { /* storage blocked: the IndexedDB copy still holds them */ }
@@ -57,7 +66,7 @@ async function adoptCarried() {
   for (const o of list) if (o && o.id && !known.has(o.id)) { try { await put(o) } catch { /* next time */ } }
 }
 
-// order = { id (the order id), event_id, table_id, items, captain_id? }
+// order = { id (the order id), event_id, table_id, items, captain_id?, table_number? (to show) }
 export async function queueOrder(order) {
   if (!order?.id) throw new Error('queueOrder: the order needs its id')
   await put({ ...order, queuedAt: order.queuedAt || Date.now(), tries: order.tries || 0 })

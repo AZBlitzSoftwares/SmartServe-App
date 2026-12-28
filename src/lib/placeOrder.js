@@ -88,7 +88,8 @@ async function sendOrderOld(o) {
 
 /* Try a few times quickly (same id every time). onSlow is called once the
    first try has taken a while, so the screen can say "still sending". */
-export async function sendOrderWithRetry(o, { tries = 3, onSlow } = {}) {
+export async function sendOrderWithRetry(o, { tries = 3, onSlow, totalMs = Infinity } = {}) {
+  const until = Date.now() + totalMs
   let last
   for (let n = 0; n < tries; n++) {
     const slow = onSlow ? setTimeout(() => onSlow(n + 1), 2500) : null
@@ -96,7 +97,7 @@ export async function sendOrderWithRetry(o, { tries = 3, onSlow } = {}) {
       return await sendOrder(o)
     } catch (e) {
       last = e
-      if (!e?.network) throw e
+      if (!e?.network || Date.now() >= until) throw e
       await new Promise(r => setTimeout(r, 800 * (n + 1)))
     } finally {
       if (slow) clearTimeout(slow)

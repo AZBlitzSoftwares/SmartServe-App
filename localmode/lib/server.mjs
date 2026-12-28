@@ -400,11 +400,59 @@ export async function startCommand({ kotJump = null } = {}) {
     req.pipe(up)
   }
 
+  // v2.31: what the evening looked like, one line a minute in logs/network-<date>.log: how many
+  // devices, how fast the laptop answered, and which devices gave up waiting (their Wi-Fi, not
+  // the laptop, when the laptop answered fast). A device that stops asking and comes back is named too.
+  const net = { n: 0, slow: 0, max: 0, gone: new Map(), last: new Map(), back: [] }
+  const HEALTH_MS = Number(process.env.SS_LOCAL_HEALTH_MS) || 60000
+  function noteRequest(req, res, ip) {
+    const t0 = Date.now()
+    net.n++
+    const was = net.last.get(ip)
+    if (was && t0 - was > 20000) net.back.push(`${ip} ${Math.round((t0 - was) / 1000)}s`)
+    net.last.set(ip, t0)
+    res.on('close', () => {
+      const ms = Date.now() - t0
+      if (!res.writableFinished) { net.gone.set(ip, (net.gone.get(ip) || 0) + 1); return }
+      if (ms > net.max) net.max = ms
+      if (ms > 1000) net.slow++
+    })
+  }
+  setInterval(() => {
+    if (!net.n) return
+    const now = Date.now()
+    const active = [...net.last.values()].filter((t) => now - t < HEALTH_MS).length
+    const gone = [...net.gone].sort((a, b) => b[1] - a[1])
+    logLine('network', `devices ${active}, requests ${net.n}, slowest ${net.max} ms, over 1 s: ${net.slow}` +
+      (gone.length ? `, gave up: ${gone.reduce((n, g) => n + g[1], 0)} (${gone.slice(0, 8).map(([ip, n]) => `${ip} x${n}`).join(', ')})` : '') +
+      (net.back.length ? `, silent then back: ${net.back.slice(0, 10).join(', ')}` : ''))
+    net.n = 0; net.slow = 0; net.max = 0; net.gone.clear(); net.back = []
+    for (const [ip, t] of net.last) if (now - t > 3600000) net.last.delete(ip)
+  }, HEALTH_MS).unref()
+
+  // Slips that did not print and printers that went or came back, with the time: logs/printing-<date>.log
+  const PRINT_CALL = /^\/rest\/v1\/rpc\/(hub_report|hub_printer_status)(\?|$)/
+  const printers = new Map()
+  function notePrinting(req, fn) {
+    let body = ''
+    req.on('data', (d) => { if (body.length < 4000) body += d })
+    req.on('end', () => {
+      try {
+        const b = JSON.parse(body)
+        if (fn === 'hub_report') { if (b.p_ok === false) logLine('printing', `slip ${String(b.p_kot_id).slice(0, 8)} not printed: ${b.p_error}`); return }
+        const k = `${b.p_printer_ip}${b.p_printer_port && b.p_printer_port !== 9100 ? ':' + b.p_printer_port : ''}`
+        if (printers.get(k) !== b.p_status) { printers.set(k, b.p_status); logLine('printing', `printer ${k} ${b.p_status}`) }
+      } catch { /* not JSON */ }
+    })
+  }
+
   const server = http.createServer((req, res) => {
     try {
       // Tablets and phones only: the laptop itself (Print Hub, status checks) is not counted.
       const ip = (req.socket.remoteAddress || '').replace(/^::ffff:/, '')
-      if (ip !== '127.0.0.1' && ip !== '::1') state.devices.set(ip, Date.now())
+      if (ip !== '127.0.0.1' && ip !== '::1') { state.devices.set(ip, Date.now()); noteRequest(req, res, ip) }
+      const pc = req.method === 'POST' && PRINT_CALL.exec(req.url)
+      if (pc) notePrinting(req, pc[1])
       let p
       try { p = decodeURIComponent(new URL(req.url, 'http://x').pathname) } catch { return sendJson(res, 400, { message: 'bad address' }) }
       if (req.method === 'OPTIONS') {

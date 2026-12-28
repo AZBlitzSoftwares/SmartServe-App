@@ -441,3 +441,12 @@ so every slip goes straight to the laptop's **default printer**:
 - One window prints to one printer. A second printer needs a second laptop and desk, or network
   printers with the Print Hub.
 - Another browser: `SS_DESK_BROWSER=/path/to/browser` or `"deskBrowser"` in config.json.
+
+## After a bad evening: what to look at (v2.31)
+
+`data/logs/network-<date>.log` has one line a minute: how many devices were asking, the laptop's
+slowest answer, which devices gave up waiting and which went silent and came back. The laptop
+answering in milliseconds while devices give up means the Wi-Fi, not the laptop.
+`data/logs/printing-<date>.log` has every slip that did not print, with the reason, and the time each
+printer went away and came back. All printers at the same second means the switch, cable, router or
+extender between them and the laptop.

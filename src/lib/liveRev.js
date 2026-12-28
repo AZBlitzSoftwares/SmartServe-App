@@ -21,6 +21,7 @@
    every cloudMs, as before.                                              */
 
 import { liveCounters } from './laptopLive'
+import { netFetch } from './netFetch'
 
 const local = typeof window !== 'undefined' ? window.__SS_LOCAL__ : null
 
@@ -58,8 +59,8 @@ export function watchChanges(onChange, { cloudMs = 4000, everyMs = 2000, safetyM
         let r = { ok: true, status: 200 }
         if (!j) {
           const ctl = new AbortController()
-          const to = setTimeout(() => ctl.abort(), 4000)
-          r = await fetch('/__ss/rev', { cache: 'no-store', signal: ctl.signal })
+          const to = setTimeout(() => ctl.abort(), 9000)
+          r = await netFetch('/__ss/rev', { cache: 'no-store', signal: ctl.signal })
           clearTimeout(to)
           if (r.ok) { try { j = await r.json() } catch { j = null } }
         }

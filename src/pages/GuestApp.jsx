@@ -14,6 +14,8 @@ import WelcomeScreen from '../components/guest/WelcomeScreen'
 import MenuScreen from '../components/guest/MenuScreen'
 import CartDrawer from '../components/guest/CartDrawer'
 import GenieScreen from '../components/guest/GenieScreen'
+import Outbox from '../components/guest/Outbox'
+import { warmTableIds } from '../lib/tableIds'
 import { getDeviceId } from '../lib/deviceId'
 import { watchChanges } from '../lib/liveRev'
 import OrderStatus from '../components/guest/OrderStatus'
@@ -64,6 +66,7 @@ export default function GuestApp() {
   // back to the grid and can go the moment that table frees up.
   const [heldCarts, setHeldCarts] = useState({})
   const [blockedTable, setBlockedTable] = useState(null)
+  const [opening, setOpening] = useState(null)   // the table being opened on a slow Wi-Fi
   // Supervisor chat. Open is the panel; minimised is the pill it shrinks
   // back to. There is deliberately no third "closed" state - the pill is
   // how the chat is opened, so hiding it would leave no way back in.
@@ -650,6 +653,7 @@ export default function GuestApp() {
   // here without anyone reloading.
   useEffect(() => {
     if (appState !== 'captaintable' || !captain || !eventData?.id) return
+    if (!eventData.multi_kitchen && !eventData.maestro) warmTableIds(eventData.id).catch(() => {})
     loadHeldCarts()
     const t = setInterval(loadHeldCarts, 5000)
     return () => clearInterval(t)
@@ -697,14 +701,20 @@ export default function GuestApp() {
     // Read the table's held cart fresh rather than trusting the grid's last
     // poll - another captain may have added to it thirty seconds ago.
     let items = heldCarts[n]?.items || []
+    // a weak Wi-Fi: say so after half a second, and open with what the grid had after 5 seconds
+    const say = setTimeout(() => setOpening(n), 500)
     // this tablet's own last save or clear first (a slow network: at most 2.5 seconds)
     await Promise.race([cartWriteRef.current, new Promise(r => setTimeout(r, 2500))])
     try {
+      const ctl = new AbortController()
+      const stop = setTimeout(() => ctl.abort(), 5000)
       const { data, error } = await supabase.from('table_carts')
-        .select('items').eq('event_id', eventData.id).eq('table_number', n).maybeSingle()
+        .select('items').eq('event_id', eventData.id).eq('table_number', n).maybeSingle().abortSignal(ctl.signal)
+      clearTimeout(stop)
       // no row = nothing held, whatever the grid showed a few seconds ago
       if (!error) items = Array.isArray(data?.items) ? data.items : []
     } catch (e) { /* fall back to what the grid had */ }
+    clearTimeout(say); setOpening(null)
     if (!stillSignedIn()) return
 
     setCart(items)
@@ -726,9 +736,10 @@ export default function GuestApp() {
   async function loadHeldCarts() {
     if (!eventData?.id) return
     try {
-      const { data } = await supabase.from('table_carts')
+      const { data, error } = await supabase.from('table_carts')
         .select('table_number, items, captains(name)')
         .eq('event_id', eventData.id)
+      if (error || !data) return   // no answer is not "nothing held": keep what the grid shows
       const m = {}
       ;(data || []).forEach(r => {
         const items = Array.isArray(r.items) ? r.items : []
@@ -788,10 +799,15 @@ export default function GuestApp() {
     if (cartSaveRef.current) clearTimeout(cartSaveRef.current)
     const mine = eventData?.multi_kitchen && captainRef.current ? captainRef.current.id : null
     await queueCartWrite(async () => {
-      let q = supabase.from('table_carts').delete().eq('event_id', eventData.id).eq('table_number', tableNum)
-      // ss-multi-kitchen: only this captain's own held cart
-      if (mine) q = q.eq('captain_id', mine)
-      await q
+      // tried again when the Wi-Fi swallowed it: a cart left behind would be sent a second time by the next captain
+      for (let n = 0; n < 4; n++) {
+        let q = supabase.from('table_carts').delete().eq('event_id', eventData.id).eq('table_number', tableNum)
+        // ss-multi-kitchen: only this captain's own held cart
+        if (mine) q = q.eq('captain_id', mine)
+        const { error } = await q
+        if (!error) return
+        await new Promise(r => setTimeout(r, 1500))
+      }
     })
     setHeldCarts(prev => { const next = { ...prev }; delete next[tableNum]; return next })
   }
@@ -1211,11 +1227,17 @@ export default function GuestApp() {
 
   if (appState === 'captaintable' && captain) return (
     <>
+      <Outbox eventId={eventData?.id} />
       <CaptainTableGrid eventData={eventData} captain={captain}
         heldCarts={heldCarts}
         onPick={captainPickTable}
         onSwitchCaptain={switchCaptain}
         onTrack={() => setShowCaptainOrders(true)} />
+      {opening != null && (
+        <div role="status" data-testid="opening" style={{ position:'fixed', inset:0, zIndex:120, background:'rgba(26,10,10,0.55)', display:'flex', alignItems:'center', justifyContent:'center' }}>
+          <div style={{ background:'#fff', borderRadius:18, padding:'22px 30px', fontSize:20, fontWeight:900 }}>Opening table {opening}…</div>
+        </div>
+      )}
 
       {blockedTable && (
         <CaptainTableBlocked tableNum={blockedTable.n} live={blockedTable.live}
@@ -1247,6 +1269,7 @@ export default function GuestApp() {
   return (
     <MenuLangProvider eventData={eventData} buttons={!captain}>
     <div style={{minHeight:'100vh',background:'var(--bg)',position:'relative'}}>
+      {captain && <Outbox eventId={eventData?.id} />}
       {appState === 'welcome' && (
         <WelcomeScreen tableNumber={tableNumber} onStart={() => goTo('menu')}
           eventData={eventData} onEventSelect={() => {}} activeEventCount={1}

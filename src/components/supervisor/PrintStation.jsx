@@ -32,7 +32,7 @@ export default function PrintStationRunner() {
     <div data-testid="print-station-pill" style={{ position:'fixed', left:12, bottom:12, zIndex:900, maxWidth:'min(520px, calc(100vw - 180px))',
       background: bad ? '#7F1D1D' : '#0F766E', color:'#fff', borderRadius:12, padding:'8px 12px', fontSize:12.5, fontWeight:700,
       boxShadow:'0 6px 18px rgba(0,0,0,0.25)', lineHeight:1.4 }}>
-      <div>🖨 This laptop prints the KOTs · {s.printed} printed{s.failed ? ` · ${s.failed} failed` : ''}</div>
+      <div>🖨 This laptop prints the KOTs · {s.printed} printed{s.failed ? ` · ${s.failed} tries failed, tried again` : ''}</div>
       {(s.error || s.last) && (
         <div style={{ fontWeight:600, opacity:0.9, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>
           {s.error || (s.last.ok ? 'Last: ' : 'Failed: ') + s.last.text}</div>

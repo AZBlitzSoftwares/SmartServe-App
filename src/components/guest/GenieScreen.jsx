@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { supabase } from '../../lib/supabase'
+import { usePending } from './Outbox'
 import { FaceSVG, SENTIMENT_CONFIG } from './FeedbackModal'
 import { chairsLabel, kotState, learnServerTime } from './mkShared'
 import { Bi } from '../MenuLang'
@@ -117,6 +118,9 @@ export default function GenieScreen({ tableData, eventData, orderId, onOrderAgai
   // ss-multi-kitchen: set only for a captain order sent through the chair
   // picker. Null for every guest and every ordinary captain order.
   const multi = captainMode && !!mk
+  // v2.31: the Wi-Fi did not answer, the order still waits on this tablet (components/guest/Outbox)
+  const pending = usePending()
+  const waiting = captainMode && String(orderId || '').startsWith('offline-') && pending.some(o => 'offline-' + o.id === orderId)
   const [left, setLeft] = useState(SECONDS)
   const [saving, setSaving] = useState(false)
   const [chosen, setChosen] = useState(null)
@@ -232,10 +236,10 @@ export default function GenieScreen({ tableData, eventData, orderId, onOrderAgai
 
       <div style={{ fontSize:'clamp(18px, 2.9vh, 26px)', fontWeight:900, color:'#1A0A0A',
         textAlign:'center', lineHeight:1.25, maxWidth:520, flexShrink:0 }}>
-        {captainMode ? 'Order placed' : <Bi en="Your order will be served in few minutes" stack>Your order will be served in few minutes</Bi>}
+        {captainMode ? (waiting ? 'NOT SENT YET. Kept on this tablet, it goes by itself.' : 'Order placed') : <Bi en="Your order will be served in few minutes" stack>Your order will be served in few minutes</Bi>}
       </div>
 
-      {captainMode && !multi && (
+      {captainMode && !multi && !waiting && (
         <div style={{ fontSize:'clamp(13px, 1.9vh, 16px)', fontWeight:700, color:'#4B4B4B',
           textAlign:'center', lineHeight:1.4, maxWidth:480, flexShrink:0 }}>
           Their order will be served in few minutes

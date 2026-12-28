@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { supabase } from '../../lib/supabase'
 import { queueOrder, flushOrderQueue } from '../../lib/offlineQueue'
 import { newOrderId, sendOrderWithRetry } from '../../lib/placeOrder'
+import { forgetTableId, knownTableId, rememberTableId } from '../../lib/tableIds'
 import { Loc, Bi } from '../MenuLang'
 import { useLocal } from '../menuLangCtx'
 
@@ -139,35 +140,54 @@ export default function CartDrawer({ cart, tableData, eventData, isOnline, onOrd
     if (!eventData?.id) { setError('No event loaded. Sign in again.'); return }
 
     try {
-      const { data: existing, error: findErr } = await supabase.from('tables')
-        .select('*').eq('event_id', eventData.id).eq('table_number', tableNum).order('created_at').limit(1)
-      // never create the table again just because the look-up did not answer
-      if (findErr) throw new Error('The network is slow - table ' + tableNum + ' could not be checked. Tap Place Order again.')
-      let tableRecord = existing?.[0]
-      if (!tableRecord) {
-        const { data: made, error: mkErr } = await supabase.from('tables')
-          .insert({ event_id: eventData.id, table_number: tableNum, is_active: true })
-          .select().single()
-        if (mkErr || !made) throw new Error('Could not open table ' + tableNum + '. Please try again.')
-        tableRecord = made
+      // the table's id is already on the tablet (lib/tableIds): one request sends the order
+      const findTable = async () => {
+        const { data: existing, error: findErr } = await supabase.from('tables')
+          .select('*').eq('event_id', eventData.id).eq('table_number', tableNum).order('created_at').limit(1)
+        // never create the table again just because the look-up did not answer
+        if (findErr) throw new Error('NOT SENT. The Wi-Fi is slow and table ' + tableNum + ' could not be checked. Tap Place Order again.')
+        let rec = existing?.[0]
+        if (!rec) {
+          const { data: made, error: mkErr } = await supabase.from('tables')
+            .insert({ event_id: eventData.id, table_number: tableNum, is_active: true })
+            .select().single()
+          if (mkErr || !made) throw new Error('NOT SENT. Table ' + tableNum + ' could not be opened. Tap Place Order again.')
+          rec = made
+        }
+        rememberTableId(eventData.id, tableNum, rec.id)
+        return rec.id
       }
+      let tableId = knownTableId(eventData.id, tableNum)
+      const slowTimer = tableId ? null : setTimeout(() => setSlow(true), 2500)
+      if (!tableId) { try { tableId = await findTable() } finally { clearTimeout(slowTimer) } }
 
       // Deliberately NOT claimed_by_device. A captain's tablet is not sitting
       // on that table, and claiming it would put a phantom device on the
       // supervisor's Tables screen.
 
+      const send = id => sendOrderWithRetry(orderOf(id), { onSlow: () => setSlow(true), totalMs: 9000 })
       let r
       try {
-        r = await sendOrderWithRetry(orderOf(tableRecord.id), { onSlow: () => setSlow(true) })
-      } catch {
-        throw new Error('The network is slow and the order did not go through yet. Tap Place Order again - it will not be sent twice.')
+        r = await send(tableId)
+        if (!r?.ok && r?.reason === 'NO_TABLE') { forgetTableId(eventData.id, tableNum); tableId = await findTable(); r = await send(tableId) }
+      } catch (e) {
+        if (!e?.network) throw e
+        // No answer: kept on this tablet and sent by itself, with the same id, the moment the
+        // laptop answers - never twice. The captain sees it on every screen until it is out.
+        await queueOrder({ ...orderOf(tableId), table_number: tableNum })
+        const kept = orderIdRef.current
+        orderIdRef.current = null
+        flushOrderQueue()
+        setOpen(false); onCartOpenChange?.(false)
+        onOrderPlaced('offline-' + kept, tableNum)
+        return
       }
       if (!r?.ok && r?.reason === 'LIMIT') {
         setActiveOrderCount(r.live ?? r.limit ?? activeOrderCount)
         throw new Error('Table ' + tableNum + ' has reached its limit of ' + r.limit +
           ' order' + (r.limit === 1 ? '' : 's') + '. Your items are safe - send them once the current order is delivered.')
       }
-      if (!r?.ok) throw new Error('Order failed (' + (r?.reason || 'error') + '). Please try again.')
+      if (!r?.ok) throw new Error('NOT SENT (' + (r?.reason || 'error') + '). Tap Place Order again.')
 
       const id = r.order_id || orderIdRef.current
       orderIdRef.current = null
@@ -175,7 +195,7 @@ export default function CartDrawer({ cart, tableData, eventData, isOnline, onOrd
       onCartOpenChange?.(false)
       onOrderPlaced(id, tableNum)
     } catch (e) {
-      setError(e?.message || 'Order failed. Please try again.')
+      setError(e?.message || 'NOT SENT. Tap Place Order again.')
     }
   }
 
@@ -315,6 +335,14 @@ export default function CartDrawer({ cart, tableData, eventData, isOnline, onOrd
         </button>
       </div>
 
+      {/* v2.31: sent from the bar with the cart closed, a failure used to show nowhere */}
+      {!open && !showWait && (error || (placing && slow)) && (
+        <div role="alert" data-testid="order-note" onClick={() => setError('')} style={{ position:'fixed', left:12, right:12, bottom:'calc(84px + env(safe-area-inset-bottom))', zIndex:56,
+          background: error ? '#B91C1C' : '#92400E', color:'#fff', borderRadius:14, padding:'13px 16px', fontSize:15.5, fontWeight:800, lineHeight:1.45, boxShadow:'0 10px 30px rgba(0,0,0,0.35)' }}>
+          {error ? '⚠️ ' + error : '⏳ The Wi-Fi is weak. Still sending the order. Keep this screen open.'}
+        </div>
+      )}
+
       {showWait && (
         <div data-testid="limit-wait" style={{ position:'fixed', inset:0, zIndex:120, background:'rgba(26,10,10,0.72)',
           display:'flex', alignItems:'center', justifyContent:'center', padding:22 }}>
@@ -400,7 +428,7 @@ export default function CartDrawer({ cart, tableData, eventData, isOnline, onOrd
 
             {isOnline === false && captainMode && (
               <div style={{ background:'#FEF2F2', border:'1px solid #FECACA', borderRadius:10, padding:'10px 14px', fontSize:13, color:'#B91C1C', marginBottom:12, fontWeight:600 }}>
-                📶 No connection — this order cannot be sent yet. The cart is safe; try again once you have signal.
+                📶 No connection. Tap Place Order: the order is kept on this tablet and goes by itself when the Wi-Fi is back.
               </div>
             )}
 

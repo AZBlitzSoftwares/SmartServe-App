@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
+import { careful, netFetch } from './netFetch'
 
 // Local server mode (offline standby). When the app is served by the event
 // laptop instead of Vercel, that server writes window.__SS_LOCAL__ = { url, key }
@@ -14,4 +15,8 @@ const supabaseAnonKey = (local && local.key) || import.meta.env.VITE_SUPABASE_AN
 // A request that times out comes back as an error the screen handles (lists
 // keep what they show and reload on the next round); writes are made safe to
 // send again (Place Order carries its own id, Delivered is a no-op the second time).
-export const supabase = createClient(supabaseUrl, supabaseAnonKey, { db: { timeout: local ? 15000 : 25000 } })
+export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+  db: { timeout: local ? 15000 : 25000 },
+  // a tablet on the event laptop: dead connections are noticed and replaced by themselves (lib/netFetch)
+  ...(careful ? { global: { fetch: netFetch } } : {}),
+})
