@@ -195,7 +195,7 @@ export async function startMockPostgrest({ anonKey = 'test-anon-key-0123456789ab
           if (!rpc[fn] || (noDiscovery && fn === 'hub_found_printers')) return send(404, { code: 'PGRST202', message: `Could not find the function public.${fn}` });
           return send(200, rpc[fn](args));
         }
-        const t = url.pathname.match(/^\/rest\/v1\/(events|kitchens)$/);
+        const t = url.pathname.match(/^\/rest\/v1\/(events|kitchens|kots)$/);
         if (t && req.method === 'GET') {
           calls.push({ name: `GET ${t[1]}`, args: Object.fromEntries(url.searchParams), at: Date.now() });
           return send(200, selectRows(db[t[1]], url.searchParams));

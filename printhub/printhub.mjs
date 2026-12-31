@@ -16,8 +16,11 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildKot, formatTime, parseStatusByte, STATUS_REQUEST, KOT_LAYOUT } from './escpos.mjs';
+import { bannerOf, buildKot, formatTime, parseStatusByte, STATUS_REQUEST, KOT_LAYOUT } from './escpos.mjs';
 import { findPrinters, readArp, scanHosts } from './discover.mjs';
+
+// Shown at the top of the board and in the log: which Print Hub this copy is
+export const HUB_VERSION = 'v2.33 \u00b7 2026-12-31';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -26,20 +29,25 @@ const LOCAL_POLL_MS = 250;
 
 export const DEFAULTS = {
   pollMs: 1500, // how often we ask for new KOTs
-  claimLimit: 20, // KOTs per request
-  maxInFlight: 40, // never hold more than this many unprinted KOTs at once
+  claimLimit: 50, // KOTs per request
+  // v2.33: was 40 for all printers together. One kitchen with a big course took all 40 places
+  // and every other kitchen waited for it (9 printers, 200 slips on one: 3 minutes).
+  maxInFlight: 5000,
   eventsRefreshMs: 60_000, // look for newly created events
   kitchensRefreshMs: 15_000, // pick up printer IP changes made at the desk
   probeMs: 15_000, // printer health check
+  probeDownMs: 5000, // the same while a printer is down: it is used again sooner
   heartbeatMs: 60_000, // re-send an unchanged printer status this often
   connectTimeoutMs: 4000,
   jobTimeoutMs: 10_000, // one attempt, connect to close
   preCheckMs: 1000, // wait for the paper answer before each KOT
   statusReplyMs: 1500, // wait for the paper answer in a health check
+  confirmMs: 8000, // wait for the printer's answer behind a slip: it has the whole slip
   retryDelaysMs: [1000, 2000], // two quick retries on the same printer
-  // The server gives a KOT stuck in 'printing' to another hub after 45 s.
-  // We stop trying before that so two laptops never both print it.
-  jobDeadlineMs: 40_000,
+  jobDeadlineMs: 40_000, // trying one KOT on one printer, from its turn (not from when it was taken)
+  // A KOT that waited longer than this for its turn is looked up first: still ours, not printed
+  // elsewhere meanwhile? (The server hands a KOT out again after 45 s.)
+  staleMs: 20_000,
   downRetryMs: 10_000, // a printer known to be down gets one try per 10 s, not 3 per KOT
   requestTimeoutMs: 8000,
   backoffMs: [1000, 2000, 5000, 10_000], // when the server cannot be reached
@@ -96,6 +104,8 @@ export function printerError(err, ep) {
       return `${who} is out of paper`;
     case 'JOB_TIMEOUT':
       return `${who} timed out`;
+    case 'NO_ANSWER':
+      return `${who} did not answer`;
     case 'ECONNRESET':
     case 'EPIPE':
       return `${who} dropped the connection`;
@@ -206,10 +216,13 @@ function waitForClose(sock, ms) {
  *  1. connect (4 s)
  *  2. ask for paper status - if the printer says "paper out" we do not send,
  *     because the KOT would sit unseen inside the printer
- *  3. send the bytes and close our side
+ *  3. send the bytes, with the paper question once more behind them (confirmMs): the answer
+ *     proves that the whole slip reached the printer. Without it a slip sent in the moment the
+ *     network goes away counted as printed. No answer: { confirmed: false }, the caller looks.
+ *  4. close our side
  * The whole attempt is limited to jobTimeoutMs.
  */
-export async function sendToPrinter(ep, data, { connectTimeoutMs = 4000, jobTimeoutMs = 10_000, preCheckMs = 1000 } = {}) {
+export async function sendToPrinter(ep, data, { connectTimeoutMs = 4000, jobTimeoutMs = 10_000, preCheckMs = 1000, confirmMs = 0 } = {}) {
   const started = Date.now();
   const left = () => jobTimeoutMs - (Date.now() - started);
   const sock = await connectTcp(ep.host, ep.port, Math.min(connectTimeoutMs, jobTimeoutMs));
@@ -224,6 +237,16 @@ export async function sendToPrinter(ep, data, { connectTimeoutMs = 4000, jobTime
     if (paper === 'paper_out') throw withCode('PAPER_OUT');
     if (left() <= 0) throw withCode('JOB_TIMEOUT');
 
+    // only a printer that answered the first question is asked again
+    let confirmed = null;
+    if (confirmMs > 0 && b != null) {
+      sock.write(data);
+      sock.write(STATUS_REQUEST);
+      confirmed = (await nextByte(Math.min(confirmMs, left()))) != null;
+      if (sockErr) throw sockErr;
+      if (!confirmed) return { paper: paper || 'online', confirmed };
+    }
+
     await new Promise((resolve, reject) => {
       const t = setTimeout(() => reject(withCode('JOB_TIMEOUT')), Math.max(0, left()));
       sock.once('error', (e) => {
@@ -231,7 +254,7 @@ export async function sendToPrinter(ep, data, { connectTimeoutMs = 4000, jobTime
         reject(e);
       });
       // callback runs once every byte has been handed to the network
-      sock.end(data, (err) => {
+      sock.end(confirmed ? undefined : data, (err) => {
         clearTimeout(t);
         if (err) reject(err);
         else resolve();
@@ -239,7 +262,7 @@ export async function sendToPrinter(ep, data, { connectTimeoutMs = 4000, jobTime
     });
     // Give the printer a moment to close its side so the next KOT gets a clean connection.
     await waitForClose(sock, Math.min(2000, left()));
-    return { paper: paper || 'online' };
+    return { paper: paper || 'online', confirmed };
   } finally {
     sock.destroy();
   }
@@ -413,6 +436,8 @@ export function startHub(options = {}) {
     printers: new Map(), // "host:port" -> { ep, status, lastError, lastTry, queue }
     reported: new Map(), // "eventId|host:port" -> { status, at } last status the server accepted
     inFlight: new Set(), // KOT ids claimed and not yet reported: never print these again
+    turn: new Map(), // KOT id -> { target, begun }: which printer it waits for
+    maybe: new Set(), // KOT ids sent to a printer that then did not answer: marked when printed again
     pendingReports: new Map(), // KOT id -> { ok, error } printed but the server was not told yet
     counts: new Map(), // kitchen_id -> { printed, failed }  (since this hub started)
     recent: [], // last activity, newest first
@@ -469,7 +494,7 @@ export function startHub(options = {}) {
   function getPrinter(ep) {
     let pr = state.printers.get(ep.key);
     if (!pr) {
-      pr = { ep, status: 'unknown', lastError: '', lastTry: 0, queue: makeQueue() };
+      pr = { ep, status: 'unknown', lastError: '', lastTry: 0, queue: makeQueue(), answers: false, silent: 0 };
       state.printers.set(ep.key, pr);
     }
     return pr;
@@ -513,10 +538,32 @@ export function startHub(options = {}) {
   }
 
   // ---- printing ------------------------------------------------------------
-  function printOn(ep, job, { backup, deadline }) {
+  const targetOf = (job) => `${job.target_ip || ''}|${job.target_port || ''}`;
+
+  /** Is a KOT that waited long for its turn still ours to print? */
+  async function stillOurs(job, receivedAt) {
+    if (Date.now() - receivedAt < o.staleMs) return true;
+    try {
+      const [k] = (await api.get(`kots?id=eq.${job.id}&select=print_status,print_claimed_by`)) || [];
+      // printed or moved by another laptop, or cleared: not again
+      return !!k && k.print_claimed_by === hubName && k.print_status !== 'printed' && k.print_status !== 'skipped';
+    } catch {
+      return false; // the server does not answer: it hands the KOT out again
+    }
+  }
+
+  function printOn(ep, job, { backup, receivedAt, turn }) {
     const pr = getPrinter(ep);
     return pr.queue.run(async () => {
-      const data = buildKot(job, { printer: `${ep.host}:${ep.port}`, backup, now: new Date() });
+      if (stopped && !turn.begun) return { gone: true }; // the next printing laptop takes it
+      if (state.turn.get(job.id) !== turn) return { gone: true }; // sent to another printer at the desk
+      if (!turn.begun && !(await stillOurs(job, receivedAt))) return { gone: true };
+      turn.begun = true;
+      const deadline = Date.now() + o.jobDeadlineMs;
+      const slip = () => buildKot(job, {
+        printer: `${ep.host}:${ep.port}`, backup, now: new Date(),
+        banner: [...bannerOf(job), state.maybe.has(job.id) && 'MAYBE PRINTED TWICE'].filter(Boolean),
+      });
       // A printer we already know is down gets a single try every 10 s instead
       // of 3 slow tries per KOT, so a dead printer cannot hold up a pile of
       // KOTs - they go to the backup (or are marked failed) straight away.
@@ -535,11 +582,26 @@ export function startHub(options = {}) {
         attempted = true;
         pr.lastTry = Date.now();
         try {
-          const r = await sendToPrinter(ep, data, {
+          const r = await sendToPrinter(ep, slip(), {
             connectTimeoutMs: o.connectTimeoutMs,
             jobTimeoutMs: Math.min(o.jobTimeoutMs, left),
             preCheckMs: o.preCheckMs,
+            confirmMs: pr.answers || pr.silent < 2 ? o.confirmMs : 0,
           });
+          if (r.confirmed === false) {
+            // No answer behind the slip. A printer that has answered there before did not get it
+            // (or lost it): print it again, marked. One that never did: gone just now, or a model
+            // that does not answer there (after the second time it is not asked any more).
+            const lost = pr.answers
+              || (await probePrinter(ep, { connectTimeoutMs: o.connectTimeoutMs, statusReplyMs: o.statusReplyMs })) === 'offline';
+            if (lost) {
+              state.maybe.add(job.id);
+              throw withCode('NO_ANSWER', 'no answer behind the slip');
+            }
+            pr.silent++;
+            logFile(`INFO Printer ${ep.label} gave no answer behind ${job.kot_no || job.kind}, but it is online: counted as printed`);
+          } else if (r.confirmed) pr.answers = true;
+          state.maybe.delete(job.id);
           setPrinterStatus(pr, r.paper === 'paper_low' ? 'paper_low' : 'online');
           return { ok: true, printer: ep.label };
         } catch (e) {
@@ -554,17 +616,17 @@ export function startHub(options = {}) {
     });
   }
 
-  async function printJob(job, receivedAt) {
+  async function printJob(job, receivedAt, turn) {
     const kitchen = job.kitchen_name || 'this kitchen';
     const main = parseEndpoint(job.target_ip, job.target_port);
     if (!main) return { ok: false, error: `No printer IP set for ${kitchen}` };
-    const deadline = receivedAt + o.jobDeadlineMs;
-    const first = await printOn(main, job, { backup: false, deadline });
-    if (first.ok) return first;
+    const first = await printOn(main, job, { backup: false, receivedAt, turn });
+    if (first.ok || first.gone) return first;
     // A test print must come out of the printer being tested, never the backup.
     const backup = job.kind === 'test' ? null : parseEndpoint(job.backup_ip, portForIp(job.event_id, job.backup_ip));
     if (!backup || backup.key === main.key) return first;
-    const second = await printOn(backup, job, { backup: true, deadline });
+    const second = await printOn(backup, job, { backup: true, receivedAt, turn });
+    if (second.gone) return second;
     if (second.ok) return { ...second, backup: true };
     return { ok: false, error: `${first.error}; backup ${second.error.replace(/^Printer /, 'printer ')}` };
   }
@@ -617,11 +679,19 @@ export function startHub(options = {}) {
   }
 
   async function handleJob(job, receivedAt) {
+    const turn = { target: targetOf(job), begun: false };
+    state.turn.set(job.id, turn);
     let result;
     try {
-      result = await printJob(job, receivedAt);
+      result = await printJob(job, receivedAt, turn);
     } catch (e) {
       result = { ok: false, error: `Print Hub error: ${e?.message || e}` };
+    }
+    if (state.turn.get(job.id) !== turn) return; // it waits for another printer now
+    state.turn.delete(job.id);
+    if (result.gone) {
+      state.inFlight.delete(job.id); // nothing to report: it is not ours any more
+      return;
     }
     recordResult(job, result);
     await sendReport(job.id, result.ok, result.ok ? null : result.error);
@@ -709,22 +779,29 @@ export function startHub(options = {}) {
     }
   }
 
+  /** Take what waits, all of it: every printer has its own queue here. */
   async function claim(ev) {
-    const room = o.maxInFlight - state.inFlight.size;
-    if (room <= 0) return; // printers are busy: let them catch up first
-    const rows = await api.rpc('hub_claim_kots', {
-      p_event_id: ev.id,
-      p_hub: hubName,
-      p_limit: Math.min(o.claimLimit, room),
-    });
-    const receivedAt = Date.now();
-    for (const job of Array.isArray(rows) ? rows : []) {
-      if (!job?.id || state.inFlight.has(job.id)) continue; // already handled here: never twice
-      state.inFlight.add(job.id);
-      const p = handleJob(job, receivedAt)
-        .catch((e) => logFile(`ERR  job ${job.id}: ${e?.stack || e}`))
-        .finally(() => running.delete(p));
-      running.add(p);
+    for (let round = 0; round < 100 && !stopped; round++) {
+      const room = o.maxInFlight - state.inFlight.size;
+      if (room <= 0) return;
+      const limit = Math.min(o.claimLimit, room);
+      const rows = await api.rpc('hub_claim_kots', { p_event_id: ev.id, p_hub: hubName, p_limit: limit });
+      const receivedAt = Date.now();
+      for (const job of Array.isArray(rows) ? rows : []) {
+        if (!job?.id) continue;
+        if (state.inFlight.has(job.id)) {
+          // already handled here: never twice. Unless the desk sent it to another printer while it
+          // still waits: then its place in the old queue is given up.
+          const t = state.turn.get(job.id);
+          if (!t || t.begun || t.target === targetOf(job)) continue;
+        }
+        state.inFlight.add(job.id);
+        const p = handleJob(job, receivedAt)
+          .catch((e) => logFile(`ERR  job ${job.id}: ${e?.stack || e}`))
+          .finally(() => running.delete(p));
+        running.add(p);
+      }
+      if (!Array.isArray(rows) || rows.length < limit) return;
     }
   }
 
@@ -806,7 +883,7 @@ export function startHub(options = {}) {
       firstSearchDone = true;
       discover(anyDown ? 'printer down' : 'start');
     }
-    later(healthLoop, o.probeMs);
+    later(healthLoop, anyDown ? Math.min(o.probeMs, o.probeDownMs) : o.probeMs);
   }
 
   // Tell the server each printer's status: when it changed, or every 60 s.
@@ -1013,7 +1090,7 @@ export function startHub(options = {}) {
   }
 
   // ---- start / stop ----------------------------------------------------------
-  logFile(`INFO Print Hub started: server=${serverName} (${api.base}) hub=${hubName} event=${eventMode}`);
+  logFile(`INFO Print Hub ${HUB_VERSION} started: server=${serverName} (${api.base}) hub=${hubName} event=${eventMode}`);
   later(pollLoop, 0);
   later(healthLoop, Math.min(2000, o.probeMs));
   later(tick, 0);
@@ -1034,6 +1111,10 @@ export function startHub(options = {}) {
       await flushReports();
     } catch {
       /* server unreachable: the server re-issues unreported KOTs after 45 s */
+    }
+    // another laptop, or Print from this laptop, can take over at once instead of after 90 s
+    for (const id of state.events.keys()) {
+      await api.rpc('ps_release', { p_event_id: id, p_station: hubName }).catch(() => {});
     }
     if (display === 'board') process.stdout.write('\x1b[?25h');
     logFile('INFO Print Hub stopped');
@@ -1080,7 +1161,7 @@ export function renderBoard(state, { logDir = null, color = false, width = 80, h
   const now = new Date();
 
   const title = "JANU'S SMART SERVE - PRINT HUB";
-  const right = `Hub: ${String(state.hubName).slice(0, 24)}   ${clockTime(now)}`;
+  const right = `${HUB_VERSION.split(' ')[0]}   Hub: ${String(state.hubName).slice(0, 20)}   ${clockTime(now)}`;
   lines.push(bold(title) + ' '.repeat(Math.max(1, W - title.length - right.length)) + right);
 
   let host;
@@ -1148,7 +1229,7 @@ export function renderBoard(state, { logDir = null, color = false, width = 80, h
 
   const waiting = state.pendingReports.size;
   lines.push(
-    `Printing now: ${state.inFlight.size - waiting}` + (waiting ? `    ${yellow(`Printed, waiting to tell server: ${waiting}`)}` : ''),
+    `Printing or waiting for a printer: ${state.inFlight.size - waiting}` + (waiting ? `    ${yellow(`Printed, waiting to tell server: ${waiting}`)}` : ''),
   );
   const d = state.discovery;
   if (d?.on && (d.running || d.note)) lines.push(dim(`Printer search: ${d.running ? 'looking for printers on this network...' : d.note}`));
@@ -1342,7 +1423,7 @@ export async function main(app = null) {
       }
       console.log('');
     }
-    console.log(`Print Hub starting - server ${cfg.options.serverName} (${cfg.options.url}), hub "${cfg.options.hubName}"`);
+    console.log(`Print Hub ${HUB_VERSION} starting - server ${cfg.options.serverName} (${cfg.options.url}), hub "${cfg.options.hubName}"`);
     console.log(`KOT layout: ${KOT_LAYOUT} (folder ${path.dirname(fileURLToPath(import.meta.url))})`);
   }
   if (app) process.title = 'SmartServe Print Hub';

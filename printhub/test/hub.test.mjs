@@ -117,8 +117,8 @@ test('prints each KOT once on its own kitchen printer and reports ok', async (t)
   assert.ok(hasLine(t1[2], '*** CANCELLED ***'));
   assert.ok(hasLine(t2[0], /^KOT AR-001 /) && hasLine(t2[0], '3 x Hummus'));
   assert.ok(hasLine(t2[1], 'TEST PRINT') && hasLine(t2[1], `Printer: 127.0.0.1:${p2.port}`));
-  // the paper status was asked before every job
-  for (const j of [...p1.jobs, ...p2.jobs]) assert.equal(j.decoded.statusRequests, 1);
+  // the paper status was asked before every job, and once behind it: the slip has arrived
+  for (const j of [...p1.jobs, ...p2.jobs]) assert.equal(j.decoded.statusRequests, 2);
 
   // reported exactly once each, ok, by this hub
   const reports = mock.callsTo('hub_report');
@@ -129,7 +129,7 @@ test('prints each KOT once on its own kitchen printer and reports ok', async (t)
     assert.equal(mine[0].args.p_hub, 'test-hub');
     assert.equal(mock.kot(k.id).print_attempts, 1);
   }
-  assert.ok(mock.callsTo('hub_claim_kots').every((c) => c.args.p_hub === 'test-hub' && c.args.p_limit <= 20));
+  assert.ok(mock.callsTo('hub_claim_kots').every((c) => c.args.p_hub === 'test-hub' && c.args.p_limit <= 50));
   assert.equal(ctx.state.counts.get(italian.id).printed, 3);
   assert.equal(ctx.state.counts.get(arabic.id).printed, 2);
   assert.equal(ctx.state.inFlight.size, 0);
@@ -144,6 +144,118 @@ test('prints each KOT once on its own kitchen printer and reports ok', async (t)
   assert.match(board, /Sharma Wedding/);
   assert.match(board, /Italian\s+127\.0\.0\.1:\d+\s+ONLINE\s+3\s+0/);
   assert.match(board, /CONNECTED/);
+});
+
+test('a long queue at one kitchen never holds up another kitchen', async (t) => {
+  const ctx = await setup(t, { reclaimMs: 400, hub: { staleMs: 300 } });
+  const { mock, event } = ctx;
+  const slow = await ctx.printer({ closeDelayMs: 60 });
+  const fast = await ctx.printer();
+  const soup = mock.addKitchen({ event_id: event.id, name: 'Soup', prefix: 'SO', printer_ip: '127.0.0.1', printer_port: slow.port });
+  const thai = mock.addKitchen({ event_id: event.id, name: 'Thai', prefix: 'TH', printer_ip: '127.0.0.1', printer_port: fast.port });
+  const many = Array.from({ length: 130 }, (_, i) => mock.addKot({ kitchen: soup, kot_no: `SO-${100 + i}`, table_number: 1, items: [{ name: 'Soup', qty: 1 }] }));
+  const one = mock.addKot({ kitchen: thai, kot_no: 'TH-001', table_number: 2, items: [{ name: 'Curry', qty: 1 }] });
+  ctx.start();
+  await waitFor(() => mock.kot(one.id).print_status === 'printed', 'the other kitchen printed', 3000);
+  assert.ok(slow.jobs.length < 60, 'while the first kitchen still had a long queue');
+  await waitFor(() => many.every((k) => mock.kot(k.id).print_status === 'printed'), 'the long queue printed too', 20_000);
+  await sleep(300);
+  assert.equal(slow.jobs.length, 130, 'every slip once, although the server handed them out again meanwhile');
+  assert.equal(mock.callsTo('hub_report').filter((r) => !r.args.p_ok).length, 0, 'none given up for waiting long');
+  assert.equal(ctx.state.turn.size, 0);
+});
+
+test('a waiting KOT that the desk sends to another printer leaves the old queue', async (t) => {
+  const ctx = await setup(t, { reclaimMs: 60_000 });
+  const { mock, event } = ctx;
+  const jam = await ctx.printer({ closeDelayMs: 1200 });
+  const other = await ctx.printer();
+  const k = mock.addKitchen({ event_id: event.id, name: 'Chaat', prefix: 'CT', printer_ip: '127.0.0.1', printer_port: jam.port });
+  mock.addKot({ kitchen: k, kot_no: 'CT-001', table_number: 1, items: [{ name: 'Puri', qty: 1 }] });
+  const b = mock.addKot({ kitchen: k, kot_no: 'CT-002', table_number: 2, items: [{ name: 'Bhel', qty: 1 }] });
+  ctx.start();
+  await waitFor(() => ctx.state.turn.size === 2 || jam.jobs.length === 1, 'both taken');
+  Object.assign(mock.kot(b.id), { printer_ip: `127.0.0.1:${other.port}`, print_status: 'queued' });
+  await waitFor(() => other.jobs.length === 1, 'printed on the other printer', 1000);
+  await sleep(1800);
+  assert.equal(jam.jobs.length, 1, 'and not on the old one as well');
+  assert.equal(mock.kot(b.id).print_status, 'printed');
+});
+
+test('a slip sent while the printer goes away is not counted as printed; it says so when printed again', async (t) => {
+  const ctx = await setup(t, { hub: { confirmMs: 300 } });
+  const { mock, event } = ctx;
+  // answers the paper question, then the network is gone: the slip goes nowhere
+  let gone = true;
+  const real = await ctx.printer();
+  const srv = net.createServer((s) => {
+    s.on('error', () => {});
+    if (!gone) { const u = net.connect(real.port, '127.0.0.1'); u.on('error', () => {}); s.pipe(u).pipe(s); return; }
+    let n = 0; // the paper question is answered, what comes behind it is lost
+    s.on('data', () => { if (n++ === 0) s.write(Buffer.from([0x12])); else srv.close(); });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const { port } = srv.address();
+  const k = mock.addKitchen({ event_id: event.id, name: 'Thai', prefix: 'TH', printer_ip: '127.0.0.1', printer_port: port });
+  const a = mock.addKot({ kitchen: k, kot_no: 'TH-001', table_number: 1, items: [{ name: 'Curry', qty: 1 }] });
+  ctx.start({ probeMs: 60_000 });
+  await waitFor(() => mock.kot(a.id).print_status === 'failed', 'reported as not printed');
+  gone = false;
+  await new Promise((r) => srv.listen(port, '127.0.0.1', r));
+  Object.assign(mock.kot(a.id), { print_status: 'queued' });
+  await sleep(500); // a printer known to be down gets a try every 500 ms here
+  await waitFor(() => { if (mock.kot(a.id).print_status === 'failed') mock.kot(a.id).print_status = 'queued'; return mock.kot(a.id).print_status === 'printed'; }, 'printed when it is back');
+  assert.equal(real.jobs.length, 1);
+  srv.close();
+  assert.ok(hasLine(jobTexts(real)[0], 'MAYBE PRINTED TWICE'));
+});
+
+test('a slip lost on a printer that is still there is printed again, marked', async (t) => {
+  const ctx = await setup(t, { hub: { confirmMs: 300 } });
+  const { mock, event } = ctx;
+  const real = await ctx.printer();
+  let lose = false;
+  const srv = net.createServer((s) => {
+    s.on('error', () => {});
+    if (lose) {
+      let n = 0;
+      s.on('data', () => { if (n++ === 0) s.write(Buffer.from([0x12])); else lose = false; });
+      return;
+    }
+    const u = net.connect(real.port, '127.0.0.1'); u.on('error', () => {}); s.pipe(u).pipe(s);
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => srv.close());
+  const k = mock.addKitchen({ event_id: event.id, name: 'Thai', prefix: 'TH', printer_ip: '127.0.0.1', printer_port: srv.address().port });
+  const a = mock.addKot({ kitchen: k, kot_no: 'TH-001', table_number: 1, items: [{ name: 'Curry', qty: 1 }] });
+  ctx.start({ probeMs: 60_000 });
+  await waitFor(() => mock.kot(a.id).print_status === 'printed', 'the first one printed');
+  lose = true;
+  const b = mock.addKot({ kitchen: k, kot_no: 'TH-002', table_number: 2, items: [{ name: 'Rice', qty: 1 }] });
+  await waitFor(() => mock.kot(b.id).print_status === 'printed', 'the second one printed');
+  assert.equal(real.jobs.length, 2, 'the lost slip came out after all');
+  assert.ok(!hasLine(jobTexts(real)[0], 'MAYBE PRINTED TWICE') && hasLine(jobTexts(real)[1], 'MAYBE PRINTED TWICE'));
+});
+
+test('a printer that never answers behind a slip still prints each KOT once', async (t) => {
+  const ctx = await setup(t, { hub: { confirmMs: 200 } });
+  const { mock, event } = ctx;
+  let jobs = 0;
+  const srv = net.createServer({ allowHalfOpen: true }, (s) => {
+    s.on('error', () => {});
+    let n = 0;
+    s.on('data', (d) => { if (n === 0 && d.length === 3) s.write(Buffer.from([0x12])); else if (n === 1 || d.length > 3) jobs++; n++; });
+    s.on('end', () => s.end());
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => srv.close());
+  const k = mock.addKitchen({ event_id: event.id, name: 'Old', prefix: 'OL', printer_ip: '127.0.0.1', printer_port: srv.address().port });
+  const all = [1, 2, 3, 4, 5].map((i) => mock.addKot({ kitchen: k, kot_no: `OL-00${i}`, table_number: i, items: [{ name: 'Tea', qty: 1 }] }));
+  ctx.start({ probeMs: 60_000 });
+  await waitFor(() => all.every((x) => mock.kot(x.id).print_status === 'printed'), 'all printed');
+  await sleep(200);
+  assert.equal(jobs, 5);
+  assert.equal(ctx.state.printers.get(`127.0.0.1:${srv.address().port}`).silent, 2, 'not asked again after the second time');
 });
 
 test('a KOT handed out again while still printing is not printed twice', async (t) => {

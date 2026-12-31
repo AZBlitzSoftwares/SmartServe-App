@@ -452,9 +452,11 @@ function vipTop(r, job) {
 // *** VIP *** name (a VIP guest's KOT only), then KITCHEN / KOT No. IT-A 014 (as big as fits) /
 // Barker A - Rohit, then T7 - C3 big, course, firing, then the guest's allergy and note (for
 // every dish of this cover).
-function maestroHead(r, job, backup, now) {
+function maestroHead(r, job, backup, now, banner) {
   r.init();
   vipTop(r, job);
+  // v2.33: MAYBE PRINTED TWICE, WAITING 6 MIN (a reprint has its own line below)
+  topBanner(r, (banner || []).filter((t) => !(job.is_reprint && t === 'PRINTED AGAIN')));
   r.align('center').bold(true).size(2);
   const kname = String(job.kitchen_name || 'KITCHEN').toUpperCase();
   for (const l of wrap(kname, WIDTH / 2)) r.line(l);
@@ -524,10 +526,10 @@ function maestroItemLines(r, items) {
   }
 }
 
-function buildMaestro(job, { backup, now }) {
+function buildMaestro(job, { backup, now, banner }) {
   const r = new Receipt();
   const items = parseItems(job.items);
-  maestroHead(r, job, backup, now);
+  maestroHead(r, job, backup, now, banner);
   maestroItemLines(r, items);
   r.dashes();
   r.bold(true).size(1, 2).line(leftRight(`Plates: ${totalQty(items)}`, `Cover: T${job.table_number ?? '?'}-${coverText(job.cover_no)}`)).size(1).bold(false);
@@ -553,6 +555,16 @@ function buildMaestroCancel(job, { backup, now }) {
   return r.toBuffer();
 }
 
+/* What the counter has to know about a slip that is not a fresh one, on its first line.
+   "Print KOT" (or a move by hand) starts a new count: printed before and at its first try again.
+   Used by Print from this laptop and by the Print Hub. */
+export function bannerOf(job, from) {
+  if (job.kind && job.kind !== 'order') return [];
+  const again = !!job.printed_at && (job.print_attempts || 0) <= 1;
+  const m = job.created_at ? Math.floor((Date.now() - new Date(job.created_at).getTime()) / 60000) : 0;
+  return [again && 'PRINTED AGAIN', from && 'MOVED FROM ' + String(from).toUpperCase(), (again || m >= 3) && m >= 1 && `WAITING ${m} MIN`].filter(Boolean);
+}
+
 /**
  * Build the printer bytes for one KOT.
  * @param job      a row from hub_claim_kots (kind: order | cancel | test)
@@ -564,7 +576,7 @@ export function buildKot(job, { printer = '', backup = false, now = new Date(), 
   const kind = job?.kind || 'order';
   if (kind === 'test') return buildTest(job, { printer, now });
   if (kind === 'cancel') return isMaestro(job) ? buildMaestroCancel(job, { backup, now }) : buildCancel(job, { backup, now });
-  return isMaestro(job) ? buildMaestro(job, { backup, now }) : buildOrder(job, { backup, now, banner });
+  return isMaestro(job) ? buildMaestro(job, { backup, now, banner }) : buildOrder(job, { backup, now, banner });
 }
 
 // ---------------------------------------------------------------------------

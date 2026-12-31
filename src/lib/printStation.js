@@ -112,16 +112,6 @@ async function kotBytes(job, printer, backup, banner) {
   return escpos.buildKot(job, { printer, backup, now: new Date(), banner })
 }
 
-/* v2.31: what the counter has to know about a slip that is not a fresh one, on its first line.
-   "Print KOT" (or a move by hand) starts a new count: printed before and at its first try again. */
-const minsOf = t => Math.floor((Date.now() - new Date(t).getTime()) / 60000)
-function bannerOf(job, from) {
-  if (job.kind && job.kind !== 'order') return []
-  const again = !!job.printed_at && (job.print_attempts || 0) <= 1
-  const m = job.created_at ? minsOf(job.created_at) : 0
-  return [again && 'PRINTED AGAIN', from && 'MOVED FROM ' + String(from).toUpperCase(), (again || m >= 3) && m >= 1 && `WAITING ${m} MIN`].filter(Boolean)
-}
-
 // "192.168.0.201" + port 9100, or "192.168.0.201:9105" (port written in the IP field)
 function endpoint(ip, port) {
   const t = String(ip || '').trim()
@@ -140,7 +130,8 @@ const SLIP_MS = 8000
 const hostOf = ep => (ep.port === 9100 || ep.port === 80 ? ep.host : `${ep.host}:${ep.port}`)
 
 async function printOn(ep, job, backup, from) {
-  const banner = bannerOf(job, from)
+  if (!escpos) escpos = await import('../../printhub/escpos.mjs')
+  const banner = escpos.bannerOf(job, from)   // PRINTED AGAIN, MOVED FROM …, WAITING … MIN
   let bytes = await kotBytes(job, `${ep.host}:${ep.port}`, backup, banner)
   let xml = eposCommandXml(bytes)
   let r
