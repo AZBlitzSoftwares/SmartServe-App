@@ -7,7 +7,7 @@
      Barkers             who signs in on each kitchen screen, with a PIN
      VIP guests          VIP guests of the event: preferences, allergies (for all dishes or
                          one dish), preferred dishes, a fixed seat if known
-     Big screens         the view-only Control Desk screen and Kitchens screen (name + PIN)
+     Big screens         the view-only Control Desk, Kitchens and Host screens (name + PIN)
    and the Pre-service check shown at the top of the page. Each section is a MaestroPart, so
    Event set-up can place it in set-up order between the kitchen sections; they share one copy
    of the data (useMaestroSetup). */
@@ -394,15 +394,17 @@ function Barkers({ ev, d, setD, onChanged, step }) {
 }
 
 // ------------------------------------------------------------- big screens
-/* Two view-only users for big screens anyone may look at: the Control Desk screen (every
-   table, kitchen, printer and alert) and the Kitchens screen (every kitchen's KOTs side by
-   side). They sign in at /supervisor with the name and PIN set here; nothing on those screens
-   can change anything. Kept in supervisors with role screen_desk / screen_kitchens. */
+/* View-only users: the Control Desk screen (every table, kitchen, printer and alert) and the
+   Kitchens screen (every kitchen's KOTs side by side) for big screens anyone may look at, and
+   the Host screen (which tables and covers are vacant) for the host's tablet or phone. They
+   sign in at /supervisor with the name and PIN set here; nothing on those screens can change
+   anything. Kept in supervisors with role screen_desk / screen_kitchens / screen_host. */
 const newPin = () => String(1000 + Math.floor(Math.random() * 9000))
 const nowMs = () => Date.now()
 const SCREENS = [
   { role: 'screen_desk', title: 'Control Desk screen', name: 'Desk Screen', what: 'every table, kitchen, printer and alert' },
   { role: 'screen_kitchens', title: 'Kitchens screen', name: 'Kitchen Screen', what: "every kitchen's KOTs side by side" },
+  { role: 'screen_host', title: 'Host screen', name: 'Host', what: 'which tables and covers are vacant, for the host at the entrance (tablet or phone)' },
 ]
 function BigScreens({ ev, step }) {
   const [rows, setRows] = useState(null)
@@ -435,14 +437,14 @@ function BigScreens({ ev, step }) {
     setRows(rs => rs.filter(x => x.id !== r.id))
   }
   function copy() {
-    const lines = [`${ev.name} · Big screens (view only): ${location.origin}/supervisor`]
+    const lines = [`${ev.name} · Big screens and host (view only): ${location.origin}/supervisor`]
     for (const sc of SCREENS) { const r = (rows || []).find(x => x.role === sc.role); if (r) lines.push(`${sc.title}: ${r.name} · PIN ${r.pin}`) }
     try { navigator.clipboard.writeText(lines.join('\n')); setMsg('Copied the sign-in list.') } catch { setMsg(lines.join(' | ')) }
   }
   return (
     <div className="card" id="ms-screens">
-      <h3><Title step={step}>Big screens (view only)</Title> <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}><Saved at={saved} /><button className="btn btn-ghost" onClick={copy}>Copy sign-in list</button></span></h3>
-      <p className="sub">For TVs or monitors that anyone may look at: waiters, stewards, guests. Sign in at <b>{location.origin}/supervisor</b> with the name and PIN below. The screen shows everything and changes nothing; it stays signed in after a reload, and signing out needs its PIN.</p>
+      <h3><Title step={step}>Big screens and host (view only)</Title> <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}><Saved at={saved} /><button className="btn btn-ghost" onClick={copy}>Copy sign-in list</button></span></h3>
+      <p className="sub">For TVs or monitors that anyone may look at: waiters, stewards, guests. Sign in at <b>{location.origin}/supervisor</b> with the name and PIN below. The screen shows everything and changes nothing; it stays signed in after a reload, and signing out needs its PIN. The <b>Host screen</b> is for the host's tablet: a cover shows as vacant again when the captain taps <b>Guest left</b>.</p>
       {msg && <p style={{ color: msg.startsWith('Copied') ? 'var(--green)' : 'var(--red)', fontWeight: 700 }}>{msg}</p>}
       <table className="tbl">
         <thead><tr><th>Screen</th><th>Shows</th><th>Sign-in name</th><th>PIN</th><th /></tr></thead>

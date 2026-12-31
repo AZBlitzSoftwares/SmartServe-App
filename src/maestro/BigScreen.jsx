@@ -1,6 +1,7 @@
-/* Smart Serve Maestro - the two big screens (view-only users, signed in at /supervisor):
+/* Smart Serve Maestro - the view-only screens (their own users, signed in at /supervisor):
      Control Desk screen  (role screen_desk)      the Control Desk, every action removed
      Kitchens screen      (role screen_kitchens)  every kitchen side by side
+     Host screen          (role screen_host)      which tables and covers are vacant (tablet or phone)
    Anyone around the screen may look; nobody can change anything from it. Signing out
    needs the screen's own PIN, and the screen is kept awake while it is shown. */
 import { useEffect, useRef, useState } from 'react'
@@ -8,10 +9,11 @@ import { supabase } from '../lib/supabase'
 import { serviceDates } from '../components/guest/deviceEntry'
 import ControlDesk from './ControlDesk'
 import KitchensScreen from './KitchensScreen'
+import HostScreen from './HostScreen'
 import './maestro.css'
 
-export const SCREEN_ROLES = ['screen_desk', 'screen_kitchens']
-export const SCREEN_LABEL = { screen_desk: 'Control Desk screen', screen_kitchens: 'Kitchens screen' }
+export const SCREEN_ROLES = ['screen_desk', 'screen_kitchens', 'screen_host']
+export const SCREEN_LABEL = { screen_desk: 'Control Desk screen', screen_kitchens: 'Kitchens screen', screen_host: 'Host screen' }
 
 export default function BigScreen({ user, event, onSignOut }) {
   const [ask, setAsk] = useState(false)
@@ -72,6 +74,8 @@ export default function BigScreen({ user, event, onSignOut }) {
     <>
       {user.role === 'screen_kitchens'
         ? <KitchensScreen eventData={event} />
+        : user.role === 'screen_host'
+        ? <HostScreen eventData={event} />
         : <div className="ss-screen"><ControlDesk eventData={event} readOnly /></div>}
       <button className="ss-exit" title="Sign out (needs this screen's PIN)" onClick={() => { setAsk(true); setPin(''); setErr('') }}>⏻ Sign out</button>
       {ask && (

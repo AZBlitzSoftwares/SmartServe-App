@@ -423,7 +423,7 @@ export default function KitchenSetup({ eventData, onEventChange }) {
         <Fold id="ms-rules" step={7} title="Kitchen rules">{part('rules', 7)}</Fold>
         <Fold id="ms-dishes" step={8} title="Dishes: course and barker">{part('dishes', 8)}</Fold>
         <Fold id="ms-vip" step={9} title="VIP guests">{part('vip', 9)}</Fold>
-        <Fold id="ms-screens" step={10} title="Big screens">{part('screens', 10)}</Fold>
+        <Fold id="ms-screens" step={10} title="Big screens and host">{part('screens', 10)}</Fold>
       </div>
     )
   }

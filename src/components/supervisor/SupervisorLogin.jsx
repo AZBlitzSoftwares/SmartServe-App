@@ -4,7 +4,7 @@ import { stationOfRole } from '../../lib/stations'
 import janusLogo from '../../assets/janus_logo.jpg'
 
 // View-only big screens (Smart Serve Maestro) sign in here too and keep their own role
-const SCREEN_ROLES = ['screen_desk', 'screen_kitchens']
+const SCREEN_ROLES = ['screen_desk', 'screen_kitchens', 'screen_host']
 const roleOf = sup => (SCREEN_ROLES.includes(sup?.role) ? sup.role : 'supervisor')
 // station: a station's own login (role station_2) works for that station only
 const userOf = (sup, event) => ({ ...sup, role: roleOf(sup), station: stationOfRole(sup.role), assignedEvent: event })

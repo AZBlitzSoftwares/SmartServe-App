@@ -21,7 +21,7 @@ import { supabase } from '../lib/supabase'
 import logo from '../assets/janus_logo.jpg'
 import './maestro.css'
 import {
-  coursesOf, courseRank, lateMinutes, dishStatus, deliveredAt, useLive, useNow, loadMenu, rpc, errText, newRef,
+  coursesOf, courseRank, lateMinutes, dishStatus, deliveredAt, useLive, useNow, loadMenu, rpc, rpcRetry, errText, newRef,
   QUICK_NOTES, quickNotesFor, splitNote, joinNote, servedHideMinutes, ago, shortName, tc, coverRange, rangeText, tableRanges, capOrder,
   isExtraCover, coverLabel, coversOf, tableCovers, spareOwner, isAgainErr, changedCovers, onlyCovers, putCovers,
 } from './msData'
@@ -76,7 +76,7 @@ function CancelFired({ disabled, onCancel }) {
     : <button className="x void" disabled={disabled} onClick={() => setArmed(true)} title="Void this dish: the kitchen stops it">✕ Void</button>
 }
 
-// A second tap for actions that undo the guest's order (New guest)
+// A second tap for actions that undo the guest's order (Guest left)
 function Sure({ label, sure, disabled, onYes, cls = 'minib' }) {
   const [armed, setArmed] = useState(false)
   useEffect(() => { if (!armed) return; const t = setTimeout(() => setArmed(false), 4000); return () => clearTimeout(t) }, [armed])
@@ -635,18 +635,38 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
   }
   const toggleNote = key => { setNoteOpen(k => (k === key ? null : key)); recheckTyping() }
 
-  async function newGuest(c) {
-    setBusy(true)
-    try {
+  // The guest has left: what was not picked up is removed, what is still in the kitchen is voided,
+  // and (v2.34) the cover is vacant again, which is what the host's screen shows. The next guest's
+  // first dish, or Mark seated, takes it.
+  async function clearCover(c) {
       // dishes not saved yet go too; one being sent this moment is taken off as soon as it is saved
       setOutbox(list => list.filter(o => o.cover !== c || o.ids || o.sent)
         .map(o => (o.cover === c && !o.ids ? { ...o, cancel: true, fire: null } : o)))
       const gone = new Set(live.items.filter(i => i.cover_no === c).map(i => i.id))
       setFires(list => list.filter(f => firingNow.current.has(f.ref) || !f.ids.every(id => gone.has(id))))
-      const r = await rpc('ms_cover_reset', { p_event_id: ev.id, p_table_number: table, p_cover_no: c })
-      setToast({ text: `${coverLabel(c)} ready for a new guest${r?.cancelled ? ` · ${r.cancelled} dish${r.cancelled === 1 ? '' : 'es'} not picked up removed` : ''}${r?.voided ? ` · ${r.voided} dish${r.voided === 1 ? '' : 'es'} in the kitchen voided` : ''}` })
+      const at = { p_event_id: ev.id, p_table_number: table }
+      const r = await rpcRetry('ms_cover_reset', { ...at, p_cover_no: c }, { tries: 3, waitMs: 700, timeoutMs: 6000 })
+      await rpcRetry('ms_seat', { ...at, p_covers: [c], p_captain_id: captain.id, p_seated: false, p_per_item: true }, { tries: 3, waitMs: 700, timeoutMs: 6000 })
+      return r
+  }
+  async function guestLeft(c) {
+    setBusy(true)
+    try {
+      const r = await clearCover(c)
+      setToast({ text: `${coverLabel(c)} is vacant${r?.cancelled ? ` · ${r.cancelled} dish${r.cancelled === 1 ? '' : 'es'} not picked up removed` : ''}${r?.voided ? ` · ${r.voided} dish${r.voided === 1 ? '' : 'es'} in the kitchen voided` : ''}` })
       liveQ.reload()
     } catch (e) { setToast({ text: errText(e), err: true }) }
+    setBusy(false)
+  }
+  // The whole table (or this captain's covers) has left
+  async function allLeft(list) {
+    setBusy(true)
+    let done = 0
+    try {
+      for (const c of list) { await clearCover(c); done++ }
+      setToast({ text: `${done} cover${done === 1 ? ' is' : 's are'} vacant` })
+    } catch (e) { setToast({ text: `${done} of ${list.length} covers cleared. ${errText(e)}`, err: true }) }
+    liveQ.reload()
     setBusy(false)
   }
 
@@ -929,8 +949,8 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
                   ? <span className="tagF">Seated</span>
                   : <button className="minib" disabled={busy} onClick={() => seat(cover)}>Mark seated{autoFirst ? ` · picks up ${firstCourse}` : ''}</button>}
                 <span style={{ flex: 1 }} />
-                {(coverItems.length > 0 || cr?.guest_note || cr?.guest_allergy || vip) && <Sure label="New guest" disabled={busy} onYes={() => newGuest(cover)}
-                  sure={(n => (n ? `New guest? Voids ${n} in kitchen` : 'New guest?'))(coverItems.filter(i => i.state === 'fired' && !i.served_at).length)} />}
+                {(seated.has(cover) || coverItems.length > 0 || cr?.guest_note || cr?.guest_allergy || vip) && <Sure label="Guest left" disabled={busy} onYes={() => guestLeft(cover)}
+                  sure={(n => (n ? `Guest left? Voids ${n} in kitchen` : 'Guest left?'))(coverItems.filter(i => i.state === 'fired' && !i.served_at).length)} />}
                 {!pinned && <button className="minib" onClick={() => setOrderOpen(false)}>Hide</button>}
                 <button className={'pin' + (pinned ? ' pd' : '')} onClick={togglePin} aria-label={pinned ? 'Pinned' : 'Pin'}
                   title={pinned ? 'Pinned: always shown. Tap to let it hide while you pick dishes' : 'Keep the order always shown'}>{pinned ? '📌' : '📌 Pin'}</button>
@@ -1027,6 +1047,9 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
   }
   pace.sort((a, b) => b.w - a.w)
 
+  // Covers in use here: a guest is seated, or dishes are still open (delivered ones stay after a guest leaves)
+  const usedCovers = visibleCovers.filter(c => seated.has(c) || itemsOf(c).some(i => !i.served_at) || pendingOf(c).length)
+
   // Status key with counts for the covers shown
   const shownItems = live.items.filter(i => i.state !== 'cancelled' && boardCovers.includes(i.cover_no) && courses.includes(i.course))
   const tally = cls => shownItems.filter(i => statusOf(i).cls === cls).length
@@ -1089,6 +1112,9 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
         </div>
         <div className="pace" style={{ background: '#FFF8E6' }}><b>Flexible sequence:</b> pick up one dish or several, for one cover or several. Each dish prints as its own KOT.</div>
         <button className="btn btn-ghost" disabled={busy || visibleCovers.every(c => seated.has(c))} onClick={seatAll}>{myRange && !showAll ? `Seat my covers (${rangeText(myRange)})` : 'Seat all covers'}{autoFirst ? ` · picks up ${firstCourse}` : ''}</button>
+        {usedCovers.length > 0 && <Sure cls="btn btn-ghost" disabled={busy} onYes={() => allLeft(usedCovers)}
+          label={myRange && !showAll ? 'My guests left' : 'All guests left'}
+          sure={(n => (n ? `Sure? Voids ${n} in kitchen` : `Sure? Frees ${usedCovers.length} cover${usedCovers.length === 1 ? '' : 's'}`))(live.items.filter(i => usedCovers.includes(i.cover_no) && i.state === 'fired' && !i.served_at).length)} />}
       </div>
     </div>
   )
