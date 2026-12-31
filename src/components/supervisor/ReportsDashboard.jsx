@@ -24,6 +24,7 @@ export default function ReportsDashboard({ eventData: defaultEvent, onEventChang
   const [eventData, setEventData] = useState(defaultEvent)
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(false)
+  const [loadErr, setLoadErr] = useState('')
   // The standard report (same numbers as the PDF), optionally from / to a time
   const [glance, setGlance] = useState(null)
   const [from, setFrom] = useState('')
@@ -86,7 +87,7 @@ export default function ReportsDashboard({ eventData: defaultEvent, onEventChang
   }
 
   async function loadReport(evId) {
-    setLoading(true); setData(null)
+    setLoading(true); setData(null); setLoadErr('')
     loadStandard(evId)
     const ev = allEvents.find(e=>e.id===evId) || eventData
     setEventData(ev)
@@ -96,6 +97,12 @@ export default function ReportsDashboard({ eventData: defaultEvent, onEventChang
       supabase.from('feedback').select('*, tables(table_number)').eq('event_id', evId),
       supabase.from('waiters').select('*').eq('event_id', evId)
     ])
+    // v2.32: no answer is not an event without orders
+    if (ordersRes.error) {
+      setLoadErr('The orders of this event could not be loaded. This is not an empty event. Tap Try again.')
+      setLoading(false)
+      return
+    }
     const orders = ordersRes.data||[]; const sos = sosRes.data||[]; const fb = fbRes.data||[]; const ws = waitersRes.data||[]
     const tableMap = {}
     orders.forEach(o => {
@@ -238,6 +245,12 @@ export default function ReportsDashboard({ eventData: defaultEvent, onEventChang
       </div>
 
       {loading && <div style={{ textAlign:'center',padding:60,color:'var(--ink2)' }}>Loading report...</div>}
+      {loadErr && !loading && (
+        <div role="alert" data-testid="report-error" style={{ display:'flex',alignItems:'center',gap:12,flexWrap:'wrap',background:'#FEF2F2',border:'1.5px solid #FCA5A5',borderRadius:12,padding:'12px 16px',margin:'12px 0',color:'#991B1B',fontSize:14,fontWeight:700 }}>
+          <span style={{ flex:1,minWidth:220 }}>⚠️ {loadErr}</span>
+          <button onClick={() => loadReport(selectedEventId)} style={{ border:'none',borderRadius:9,background:'#991B1B',color:'#fff',padding:'8px 16px',fontSize:13.5,fontWeight:800,cursor:'pointer' }}>Try again</button>
+        </div>
+      )}
 
       {data && eventData && (
         <>
