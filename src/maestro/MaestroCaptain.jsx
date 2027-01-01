@@ -348,6 +348,8 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
   const isMine = c => !myRange || (isExtraCover(c) ? !spareOf(c) || spareOf(c).id === captain.id : c >= myRange.from && c <= myRange.to)
   const myCovers = allCovers.filter(isMine)
   const visibleCovers = showAll ? allCovers : myCovers
+  // Seat my covers / Seat all covers: not the extra chairs (1A, 2A), which are taken only when used
+  const seatable = visibleCovers.filter(c => !isExtraCover(c))
   const ownerOf = c => (isExtraCover(c)
     ? (spareOf(c) && spareOf(c).id !== captain.id ? spareOf(c).name : '')
     : live.captains.filter(x => { const r = ranges.get(x.id); return x.id !== captain.id && r && c >= r.from && c <= r.to }).map(x => x.name).join(', '))
@@ -501,7 +503,7 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
   }
 
   async function seatAll() {
-    const todo = visibleCovers.filter(c => !seated.has(c))
+    const todo = seatable.filter(c => !seated.has(c))
     if (!todo.length) return
     setBusy(true)
     try {
@@ -1111,7 +1113,7 @@ export default function MaestroCaptain({ eventData, captain, onSwitchCaptain }) 
           {pace.length ? pace.slice(0, 8).map((p, i) => <div key={i}><b>{coverLabel(p.c)}</b> {p.t}</div>) : <span className="muted">Seat covers and pick up the first dishes to see the pace here.</span>}
         </div>
         <div className="pace" style={{ background: '#FFF8E6' }}><b>Flexible sequence:</b> pick up one dish or several, for one cover or several. Each dish prints as its own KOT.</div>
-        <button className="btn btn-ghost" disabled={busy || visibleCovers.every(c => seated.has(c))} onClick={seatAll}>{myRange && !showAll ? `Seat my covers (${rangeText(myRange)})` : 'Seat all covers'}{autoFirst ? ` · picks up ${firstCourse}` : ''}</button>
+        <button className="btn btn-ghost" disabled={busy || seatable.every(c => seated.has(c))} onClick={seatAll}>{myRange && !showAll ? `Seat my covers (${rangeText(myRange)})` : 'Seat all covers'}{autoFirst ? ` · picks up ${firstCourse}` : ''}</button>
         {usedCovers.length > 0 && <Sure cls="btn btn-ghost" disabled={busy} onYes={() => allLeft(usedCovers)}
           label={myRange && !showAll ? 'My guests left' : 'All guests left'}
           sure={(n => (n ? `Sure? Voids ${n} in kitchen` : `Sure? Frees ${usedCovers.length} cover${usedCovers.length === 1 ? '' : 's'}`))(live.items.filter(i => usedCovers.includes(i.cover_no) && i.state === 'fired' && !i.served_at).length)} />}

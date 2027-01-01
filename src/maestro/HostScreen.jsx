@@ -12,7 +12,7 @@ import { useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import logo from '../assets/janus_logo.jpg'
 import './maestro.css'
-import { useLive, useNow, clockText, tableCovers, coverLabel, changedCovers, onlyCovers, putCovers } from './msData'
+import { useLive, useNow, clockText, tableCovers, coverLabel, isExtraCover, changedCovers, onlyCovers, putCovers } from './msData'
 
 const CCOLS = 'table_number,cover_no,seated_at'
 const ICOLS = 'id,table_number,cover_no,state,served_at'
@@ -63,16 +63,18 @@ export default function HostScreen({ eventData }) {
       const t = i + 1
       // a cover outside the table's chairs (an earlier, larger table) only counts while it is taken
       const used = [...taken].filter(k => k.startsWith(t + ':')).map(k => Number(k.split(':')[1]))
-      const covers = tableCovers(E, t, used).map(c => ({ c, free: !taken.has(t + ':' + c) }))
-      return { t, covers, free: covers.filter(x => x.free).length }
+      const covers = tableCovers(E, t, used).map(c => ({ c, free: !taken.has(t + ':' + c), extra: isExtraCover(c) }))
+      // 1A, 2A are chairs added when a table needs them: never counted as vacant
+      const free = covers.filter(x => x.free && !x.extra).length
+      return { t, covers, free, used: covers.filter(x => !x.free).length }
     })
   }, [d, E])
 
-  const total = tables.reduce((a, x) => a + x.covers.length, 0)
+  const taken = tables.reduce((a, x) => a + x.used, 0)
   const free = tables.reduce((a, x) => a + x.free, 0)
-  const empty = tables.filter(x => x.free === x.covers.length).length
+  const empty = tables.filter(x => !x.used).length
   const full = tables.filter(x => !x.free).length
-  const shown = tables.filter(x => (show === 'all' || x.free === x.covers.length) && x.free >= party)
+  const shown = tables.filter(x => (show === 'all' || !x.used) && x.free >= party)
 
   return (
     <div className="ms host">
@@ -91,7 +93,7 @@ export default function HostScreen({ eventData }) {
         <>
           <div className="hsum">
             <div><span>Tables</span><b data-host="tables">{empty}</b> vacant<b className="m" data-host="part">{tables.length - empty - full}</b> partly occupied<b className="o" data-host="full">{full}</b> full</div>
-            <div><span>Covers</span><b data-host="covers">{free}</b> vacant<b className="o" data-host="taken">{total - free}</b> occupied</div>
+            <div><span>Covers</span><b data-host="covers">{free}</b> vacant<b className="o" data-host="taken">{taken}</b> occupied</div>
           </div>
           <div className="hflt">
             <div className="hseg">
@@ -107,17 +109,17 @@ export default function HostScreen({ eventData }) {
           </div>
           <div className="hgrid">
             {shown.map(x => {
-              const all = x.free === x.covers.length
+              const all = !x.used
               return (
                 <div key={x.t} className={'ht ' + (all ? 'all' : x.free ? 'some' : 'full')} data-table={x.t} data-free={x.free}>
                   <div className="hh"><b>T{x.t}</b><span>{all ? 'Vacant' : x.free ? `${x.free} vacant` : 'Full'}</span></div>
-                  <div className="hc">{x.covers.map(({ c, free: f }) => <i key={c} className={f ? 'f' : ''}>{coverLabel(c)}</i>)}</div>
+                  <div className="hc">{x.covers.map(({ c, free: f, extra }) => <i key={c} className={f ? (extra ? 'x' : 'f') : ''}>{coverLabel(c)}</i>)}</div>
                 </div>
               )
             })}
             {!shown.length && <div className="empty">{party ? `No table has ${party} vacant cover${party === 1 ? '' : 's'}${show === 'empty' ? ' and is fully vacant' : ''} right now.` : 'No table is fully vacant right now.'}</div>}
           </div>
-          <div className="hkey"><i className="f">C1</i> vacant <i>C1</i> occupied</div>
+          <div className="hkey"><i className="f">C1</i> vacant <i>C1</i> occupied <i className="x">1A</i> extra chair, not in use</div>
         </>
       )}
     </div>
