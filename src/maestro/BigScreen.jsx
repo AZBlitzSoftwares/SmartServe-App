@@ -1,4 +1,5 @@
-/* Smart Serve Maestro - the view-only screens (their own users, signed in at /supervisor):
+/* Smart Serve Maestro - the view-only screens (their own users, signed in at /supervisor,
+   or at /host, which takes only these):
      Control Desk screen  (role screen_desk)      the Control Desk, every action removed
      Kitchens screen      (role screen_kitchens)  every kitchen side by side
      Host screen          (role screen_host)      which tables and covers are vacant (tablet or phone)
@@ -15,19 +16,14 @@ import './maestro.css'
 export const SCREEN_ROLES = ['screen_desk', 'screen_kitchens', 'screen_host']
 export const SCREEN_LABEL = { screen_desk: 'Control Desk screen', screen_kitchens: 'Kitchens screen', screen_host: 'Host screen' }
 
-export default function BigScreen({ user, event, onSignOut }) {
+export default function BigScreen({ user, event, onSignOut, backRef }) {
   const [ask, setAsk] = useState(false)
   const [pin, setPin] = useState('')
   const [err, setErr] = useState('')
 
-  // keep the TV / monitor from going to sleep (where the browser allows it)
-  useEffect(() => {
-    let lock = null, alive = true
-    const take = async () => { try { if (alive && document.visibilityState === 'visible' && navigator.wakeLock) lock = await navigator.wakeLock.request('screen') } catch { /* not allowed here */ } }
-    take()
-    document.addEventListener('visibilitychange', take)
-    return () => { alive = false; document.removeEventListener('visibilitychange', take); try { lock?.release() } catch { /* gone */ } }
-  }, [])
+  // Android's Back closes the sign-out question, nothing else. Back, full screen and keeping the
+  // screen on: useAppScreen in SupervisorApp.jsx (src/lib/appScreen.js)
+  useEffect(() => { if (!backRef) return undefined; backRef.current = () => setAsk(false); return () => { backRef.current = null } }, [backRef])
 
   // Signs itself out (back to the sign-in page) when its login is switched off or its event is no
   // longer tonight: the switch from the dry run to the event then moves every screen by itself

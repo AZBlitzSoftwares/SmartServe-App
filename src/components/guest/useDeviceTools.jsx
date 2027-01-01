@@ -15,7 +15,7 @@ const HOLD_MS = 2000
 
 /** Hold-to-open for the logo. Mouse and touch both, as on the Welcome
     screen's table number, which is proven on these tablets. */
-export function useDeviceTools() {
+export function useDeviceTools({ light = false } = {}) {
   const [open, setOpen] = useState(false)
   const [opensOn, setOpensOn] = useState(null)
   const [holding, setHolding] = useState(false)
@@ -56,8 +56,8 @@ export function useDeviceTools() {
       <LaptopOffer />
       <button onClick={() => { setOpensOn(null); setOpen(true) }} aria-label="Device tools"
         style={{ position: 'fixed', right: 12, bottom: 12, zIndex: 50,
-          background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.18)',
-          color: 'rgba(255,255,255,0.55)', borderRadius: 999, padding: '8px 14px',
+          background: light ? '#fff' : 'rgba(255,255,255,0.06)', border: light ? '1px solid #D8CDBE' : '1px solid rgba(255,255,255,0.18)',
+          color: light ? '#6B5D4D' : 'rgba(255,255,255,0.55)', borderRadius: 999, padding: '8px 14px',
           fontSize: 12, fontWeight: 700, cursor: 'pointer', fontFamily: 'Manrope, sans-serif' }}>
         ⚙ Device
       </button>

@@ -18,6 +18,7 @@ import { armOrderBeep, playOrderBeep } from '../lib/orderBeep'
 import { lazyPage } from '../lib/lazyPage'
 import { setUnsavedCheck } from '../lib/appUpdate'
 import { serviceDates } from '../components/guest/deviceEntry'
+import { useAppScreen } from '../lib/appScreen'
 // ss-maestro: course-firing events get their own desk and reports, loaded only when used
 const ControlDesk = lazyPage(() => import('../maestro/ControlDesk'), 'controldesk')
 const MaestroReports = lazyPage(() => import('../maestro/MaestroReports'), 'msreports')
@@ -51,12 +52,17 @@ function statusEmoji(s) { return { planned:'🔵', active:'🟢', completed:'⚫
 const TYPE_LABELS = { help:'Help Request', sos:'Call Waiter', call_waiter:'Call Waiter', clean_table:'Clean Table', extra_cutlery:'Extra Cutlery', water_refill:'Water Refill' }
 const TYPE_EMOJI  = { help:'\u{1F514}', sos:'🆘', clean_table:'🧹', extra_cutlery:'🍴', water_refill:'💧' }
 
-export default function SupervisorApp() {
+/* screensOnly (/host): the host's and managers' tablet. Only the view-only sign-ins work
+   there; the desk's and the admin's do not. */
+export default function SupervisorApp({ screensOnly = false }) {
   const [authed, setAuthed] = useState(() => !!savedScreen())
   // A new version never reloads the desk by itself: it would land on the sign-in
   // screen. The Update button at the top is there when the operator is ready.
   useEffect(() => { setUnsavedCheck(() => authed); return () => setUnsavedCheck(null) }, [authed])
   const [currentUser, setCurrentUser] = useState(() => savedScreen())
+  const isScreen = SCREEN_ROLES.includes(currentUser?.role)
+  const screenBack = useRef(null)
+  useAppScreen(() => screenBack.current?.(), screensOnly || isScreen)
   const [chosenTab, setActiveTab] = useState('kot')
   const [deskView, setDeskView] = useState('desk')   // ss-maestro: Control Desk or printer board
   const [eventData, setEventData] = useState(null)
@@ -204,15 +210,18 @@ export default function SupervisorApp() {
 
   useEffect(() => {
     if (!authed) return
-    // Suppress browser back button in supervisor kiosk mode
-    window.history.pushState({ kiosk: true }, '')
+    // Suppress browser back button in supervisor kiosk mode. The view-only screens have their
+    // own guard (useAppScreen): an entry added here, outside a tap, would spoil it.
     const handlePop = () => window.history.pushState({ kiosk: true }, '')
-    window.addEventListener('popstate', handlePop)
+    if (!isScreen) {
+      window.history.pushState({ kiosk: true }, '')
+      window.addEventListener('popstate', handlePop)
+    }
     loadEvents(true) // first load — auto-select event
     // Silent poll every 30s — only refreshes event list, never changes selected event
     const poll = setInterval(() => loadEvents(false), 30000)
     return () => { clearInterval(poll); window.removeEventListener('popstate', handlePop) }
-  }, [authed])
+  }, [authed]) // eslint-disable-line react-hooks/exhaustive-deps
 
   async function loadEvents(isFirstLoad = false) {
     const { data } = await supabase.from('events').select('*').order('created_at', { ascending:false })
@@ -253,7 +262,7 @@ export default function SupervisorApp() {
   const stationLogin = currentUser?.station || 0
   // Feedback was open and the desk switched to a captain event: show its first tab instead
   const activeTab = (chosenTab === 'feedback' && !feedbackTab) || (stationLogin && !['kot', 'menu'].includes(chosenTab)) ? 'kot' : chosenTab
-  if (!authed) return <SupervisorLogin onLogin={(user) => {
+  if (!authed) return <SupervisorLogin screensOnly={screensOnly} onLogin={(user) => {
     if (SCREEN_ROLES.includes(user?.role)) { try { localStorage.setItem(SCREEN_KEY, JSON.stringify(user)) } catch { /* private mode */ } }
     // another desk signs in on the same page: open its own event, not the one still open from before
     if (user?.role === 'supervisor' && user.event_id !== eventData?.id) { eventManuallySet.current = false; setEventData(null) }
@@ -261,7 +270,7 @@ export default function SupervisorApp() {
   }} />
   if (SCREEN_ROLES.includes(currentUser?.role)) return (
     <Suspense fallback={<div style={{ padding:40, textAlign:'center', color:'#888' }}>Loading…</div>}>
-      <BigScreen user={currentUser} event={currentUser.assignedEvent}
+      <BigScreen user={currentUser} event={currentUser.assignedEvent} backRef={screenBack}
         onSignOut={() => { try { localStorage.removeItem(SCREEN_KEY) } catch { /* private mode */ } setCurrentUser(null); setAuthed(false) }} />
     </Suspense>
   )

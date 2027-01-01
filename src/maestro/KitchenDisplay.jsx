@@ -15,6 +15,8 @@ import { serviceDates, sessionStillCurrent } from '../components/guest/deviceEnt
 import { setSignOutReason, takeSignOutReason, setUnsavedCheck } from '../lib/appUpdate'
 import logo from '../assets/janus_logo.jpg'
 import { onLive } from '../lib/laptopLive'
+import { useAppScreen } from '../lib/appScreen'
+import { useDeviceTools } from '../components/guest/useDeviceTools'
 import LaptopServerSwitch from '../components/LaptopServerSwitch'
 import './maestro.css'
 import { lateMinutes, useLive, useNow, rpc, rpcRetry, isMissingFn, errText, mmss, clockText, loadMenu, coursesOf, shortCourses, splitNote, kotMatches, tc } from './msData'
@@ -32,13 +34,17 @@ export default function KitchenDisplay() {
     return s && sessionStillCurrent(s.event?.date) ? s : null
   })
   useEffect(() => { document.title = 'Kitchen Display · Smart Serve Maestro' }, [])
+  // Android's Back never closes the kitchen screen; it only closes a menu that is open
+  const back = useRef(null)
+  useAppScreen(() => back.current?.())
   if (!session) return <BarkerLogin onLogin={s => { localStorage.setItem(SESSION, JSON.stringify(s)); setSession(s) }} />
-  return <KitchenScreen session={session} onSignOut={() => { localStorage.removeItem(SESSION); setSession(null) }} />
+  return <KitchenScreen session={session} backRef={back} onSignOut={() => { localStorage.removeItem(SESSION); setSession(null) }} />
 }
 
 // ------------------------------------------------------------------ sign-in
 function BarkerLogin({ onLogin }) {
   const [notice] = useState(() => takeSignOutReason())
+  const dev = useDeviceTools({ light: true })   // ⚙ Device: laptop server, what this tablet is for
   const [events, setEvents] = useState(null)
   const [evId, setEvId] = useState('')
   const [name, setName] = useState('')
@@ -76,7 +82,7 @@ function BarkerLogin({ onLogin }) {
     <div className="ms kd kdl">
       <form onSubmit={submit} className="kdlogin">
         <div className="kdl-h">
-          <div className="kdl-logo"><img src={logo} alt="" /></div>
+          <div className="kdl-logo"><img src={logo} alt="" {...dev.logoProps} style={dev.logoHoldStyle} /></div>
           <div><div className="kdl-k">SMART SERVE MAESTRO</div><div className="kdl-t">Kitchen Display</div></div>
         </div>
         {events === null ? <div className="kdl-m">Loading today's events…</div>
@@ -98,12 +104,13 @@ function BarkerLogin({ onLogin }) {
             </>
           )}
       </form>
+      {dev.element}
     </div>
   )
 }
 
 // ------------------------------------------------------------------ screen
-function KitchenScreen({ session, onSignOut }) {
+function KitchenScreen({ session, backRef, onSignOut }) {
   const { barker, event } = session
   const kitchenId = barker.kitchen_id
   const [view, setView] = useState('mine')           // mine | whole | done
@@ -116,6 +123,7 @@ function KitchenScreen({ session, onSignOut }) {
   const [busy, setBusy] = useState(null)              // KOT id being changed
   const [toast, setToast] = useState(null)
   const [sheet, setSheet] = useState(null)
+  useEffect(() => { backRef.current = () => setSheet(null); return () => { backRef.current = null } }, [backRef])
   const now = useNow(1000)
   const seenKots = useRef(null)
   const starting = useRef(new Set())

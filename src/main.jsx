@@ -8,6 +8,7 @@ import { startupServerCheck, isLaptopOrigin, goToSavedLaptop, getSavedLaptop } f
 import { movedLaptopBase } from './lib/laptopFinder'
 import { keepLaptopInApp } from './lib/medianLinks'
 import { startLaptopWatch } from './lib/laptopWatch'
+import { openAtDeviceUse } from './lib/deviceUse'
 
 // Tablets: the on-screen keyboard must never cover the field being typed in.
 // index.html asks the browser to shrink the page above the keyboard
@@ -45,7 +46,13 @@ if (keepLaptopInApp()) {
 
 // Before anything is drawn: a device set to the event laptop goes there now
 // (the APK always opens the cloud address). See src/lib/serverSwitch.js.
+// A tablet set to Kitchen or Host opens on its own page (src/lib/deviceUse.js):
+// on the cloud address before it may leave for the laptop, on the laptop once
+// what the address brought along has been taken in.
+const fromCloud = isLaptopOrigin() && /[?&]ss_via=cloud\b/.test(window.location.search)
+if (!isLaptopOrigin()) openAtDeviceUse()
 const server = startupServerCheck()
+if (isLaptopOrigin()) openAtDeviceUse({ fromCloud })
 
 // Going to the saved laptop: first a quick question to the cloud, in case the
 // laptop of this event has a new address (no internet: straight on, at most

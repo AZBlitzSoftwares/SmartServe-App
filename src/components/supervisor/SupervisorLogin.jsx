@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { supabase } from '../../lib/supabase'
 import { stationOfRole } from '../../lib/stations'
+import { serviceDates } from '../guest/deviceEntry'
+import { useDeviceTools } from '../guest/useDeviceTools'
 import janusLogo from '../../assets/janus_logo.jpg'
 
 // View-only big screens (Smart Serve Maestro) sign in here too and keep their own role
@@ -9,7 +11,11 @@ const roleOf = sup => (SCREEN_ROLES.includes(sup?.role) ? sup.role : 'supervisor
 // station: a station's own login (role station_2) works for that station only
 const userOf = (sup, event) => ({ ...sup, role: roleOf(sup), station: stationOfRole(sup.role), assignedEvent: event })
 
-export default function SupervisorLogin({ onLogin }) {
+// screensOnly (/host, the host's and managers' tablet): only the view-only sign-ins of an event
+// that is on now. A desk or admin sign-in is refused there, so a tablet at the entrance can
+// never open the Control Desk.
+export default function SupervisorLogin({ onLogin, screensOnly = false }) {
+  const dev = useDeviceTools()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
@@ -23,6 +29,7 @@ export default function SupervisorLogin({ onLogin }) {
     setLoading(true); setError('')
     const u = username.trim(); const p = password.trim()
     try {
+      if (screensOnly) { await screenLogin(u, p); return }
       // Check admins table
       const { data: admins } = await supabase.from('admins').select('*').eq('pin', p).eq('is_active', true)
       const admin = admins?.find(a => a.username === u || a.name === u || u === 'admin')
@@ -70,9 +77,31 @@ export default function SupervisorLogin({ onLogin }) {
 
       setError('Incorrect username or password.')
     } catch(e) {
-      if (u === 'admin' && p === '1234') { onLogin({ name:'Admin', role:'admin', id:'demo' }); return }
+      if (!screensOnly && u === 'admin' && p === '1234') { onLogin({ name:'Admin', role:'admin', id:'demo' }); return }
       setError('Connection error. Try again.')
     } finally { setLoading(false) }
+  }
+
+  async function screenLogin(u, p) {
+    const { data: sups, error: e1 } = await supabase.from('supervisors').select('*').eq('pin', p).eq('is_active', true)
+    if (e1) throw e1
+    const named = (sups || []).filter(s => (s.name || '').trim().toLowerCase() === u.toLowerCase())
+    const mine = named.filter(s => SCREEN_ROLES.includes(s.role))
+    if (!mine.length) {
+      setError(named.length ? 'This sign-in opens the Control Desk. Use it on the desk laptop.' : 'Name or PIN not recognised. Ask the control desk.')
+      return
+    }
+    const { data: evs, error: e2 } = await supabase.from('events').select('*').in('id', mine.map(m => m.event_id).filter(Boolean))
+    if (e2) throw e2
+    const pairs = mine.map(m => ({ sup:m, event:(evs || []).find(e => e.id === m.event_id) || null })).filter(x => x.event)
+    const on = pairs.filter(x => serviceDates().includes(String(x.event.date).slice(0, 10)))
+    if (!on.length) {
+      const d = pairs[0]?.event?.date
+      setError(d ? 'This sign-in opens on the day of its event (' + String(d).slice(0, 10).split('-').reverse().join('-') + ').' : 'The event of this sign-in could not be found.')
+      return
+    }
+    if (on.length === 1) onLogin(userOf(on[0].sup, on[0].event))
+    else setChoices(on)
   }
 
   // Shown only when a name and PIN belong to more than one event. Rare, but
@@ -118,20 +147,20 @@ export default function SupervisorLogin({ onLogin }) {
         style={{ width:90, height:90, objectFit:'contain', borderRadius:20, marginBottom:12,
                  border:'2px solid rgba(255,255,255,0.2)', background:'rgba(255,255,255,0.08)' }} />
       <h1 style={{ color:'#fff', fontSize:26, fontWeight:800, marginBottom:4 }}>Janu's <span style={{ color:'#E8890C' }}>Smart Serve</span></h1>
-      <p style={{ color:'rgba(255,255,255,0.6)', fontSize:14, marginBottom:40 }}>Supervisor & Admin Access</p>
+      <p style={{ color:'rgba(255,255,255,0.6)', fontSize:14, marginBottom:40 }}>{screensOnly ? 'Host and managers' : 'Supervisor & Admin Access'}</p>
 
       <div style={{ background:'rgba(255,255,255,0.08)', borderRadius:24, padding:'32px 24px', width:'100%', maxWidth:360 }}>
         <div style={{ marginBottom:16 }}>
-          <label style={{ color:'rgba(255,255,255,0.7)', fontSize:13, fontWeight:600, display:'block', marginBottom:6 }}>Username</label>
+          <label style={{ color:'rgba(255,255,255,0.7)', fontSize:13, fontWeight:600, display:'block', marginBottom:6 }}>{screensOnly ? 'Name' : 'Username'}</label>
           <input value={username} onChange={e=>{ setUsername(e.target.value); setError('') }}
-            onKeyDown={e=>e.key==='Enter'&&handleLogin()} placeholder="Enter your username" autoFocus
+            onKeyDown={e=>e.key==='Enter'&&handleLogin()} placeholder={screensOnly ? 'e.g. Host' : 'Enter your username'} autoFocus={!screensOnly} autoCapitalize="none" autoCorrect="off" 
             style={{ width:'100%', background:'rgba(255,255,255,0.1)', border:'1px solid rgba(255,255,255,0.2)', borderRadius:12, padding:'12px 16px', fontSize:15, color:'#fff', outline:'none', boxSizing:'border-box', fontFamily:'Manrope' }} />
         </div>
         <div style={{ marginBottom:24, position:'relative' }}>
-          <label style={{ color:'rgba(255,255,255,0.7)', fontSize:13, fontWeight:600, display:'block', marginBottom:6 }}>Password / PIN</label>
+          <label style={{ color:'rgba(255,255,255,0.7)', fontSize:13, fontWeight:600, display:'block', marginBottom:6 }}>{screensOnly ? 'PIN' : 'Password / PIN'}</label>
           <input value={password} onChange={e=>{ setPassword(e.target.value); setError('') }}
             onKeyDown={e=>e.key==='Enter'&&handleLogin()}
-            type={showPass?'text':'password'} placeholder="Enter your password or PIN"
+            type={showPass?'text':'password'} placeholder={screensOnly ? 'PIN' : 'Enter your password or PIN'} inputMode={screensOnly ? 'numeric' : undefined}
             style={{ width:'100%', background:'rgba(255,255,255,0.1)', border:'1px solid rgba(255,255,255,0.2)', borderRadius:12, padding:'12px 48px 12px 16px', fontSize:15, color:'#fff', outline:'none', boxSizing:'border-box', fontFamily:'Manrope' }} />
           <button onClick={()=>setShowPass(p=>!p)} style={{ position:'absolute', right:12, top:34, background:'none', border:'none', color:'rgba(255,255,255,0.5)', cursor:'pointer', fontSize:18 }}>
             {showPass?'🙈':'👁️'}
@@ -144,6 +173,7 @@ export default function SupervisorLogin({ onLogin }) {
           {loading?'Signing in...':'Sign In →'}
         </button>
       </div>
+      {screensOnly && dev.element}
     </div>
   )
 }

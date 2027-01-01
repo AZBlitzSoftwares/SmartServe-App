@@ -57,7 +57,9 @@ function App() {
       <BrowserRouter>
         <Suspense fallback={<PageLoading />}>
           <Routes>
-            <Route path="/supervisor" element={<SupervisorApp />} />
+            <Route path="/supervisor" element={<SupervisorApp key="desk" />} />
+            {/* Host and managers, on a tablet or phone: the view-only sign-ins only, never the desk. */}
+            <Route path="/host" element={<SupervisorApp key="host" screensOnly />} />
             {/* Kitchen waiters, on their own phones. Multi-kitchen events only. */}
             <Route path="/waiter" element={<WaiterApp />} />
             {/* Kitchen barkers, on the big screen at the pass. Maestro events only. */}

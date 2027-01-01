@@ -9,6 +9,7 @@ import { useLaptopAddress } from '../useLaptopAddress'
 import { clearAllDeviceKeys } from './deviceEntry'
 import { checkStaffPin } from './staffPin'
 import { clearAppCaches } from '../../lib/appUpdate'
+import { DEVICE_USES, deviceUse, setDeviceUse } from '../../lib/deviceUse'
 
 /* Staff tools for one tablet: what it is set up as, a clean reset, and
    which server it uses. Opened from the "⚙ Device" button in the bottom
@@ -61,7 +62,10 @@ function deviceState() {
   let mode = 'Not set up'
   let event = '—'
   let who = '—'
-  if (cap && capEv) {
+  const use = DEVICE_USES[deviceUse()]
+  if (use.mode) {
+    mode = use.mode
+  } else if (cap && capEv) {
     mode = 'Captain tablet'
     event = capEv.name + (capEv.date ? ' (' + capEv.date + ')' : '')
     who = 'Captain ' + (cap.name || '?')
@@ -299,6 +303,7 @@ export default function DeviceTools({ onClose, start = null }) {
               </div>
             ) : panel === 'laptop' ? laptopPanel : (
               <>
+                <UsePicker />
                 <button style={RED} onClick={() => setPanel('reset')}>Reset this tablet</button>
                 {serverButtons}
               </>
@@ -307,6 +312,27 @@ export default function DeviceTools({ onClose, start = null }) {
             <button style={GREY} onClick={onClose}>Close</button>
           </>
         )}
+      </div>
+    </div>
+  )
+}
+
+/* One app for every tablet: orders, the kitchen or the host. The choice stays
+   on this tablet, also after the app is closed (src/lib/deviceUse.js). */
+function UsePicker() {
+  const now = deviceUse()
+  return (
+    <div data-testid="device-use" style={{ marginBottom: 14 }}>
+      <div style={{ fontSize: 13, fontWeight: 800, color: '#374151', marginBottom: 8 }}>Use this tablet for</div>
+      <div style={{ display: 'flex', gap: 8 }}>
+        {Object.entries(DEVICE_USES).map(([id, u]) => (
+          <button key={id} aria-pressed={now === id} onClick={() => { if (now !== id) setDeviceUse(id) }}
+            style={{ flex: 1, minWidth: 0, borderRadius: 14, padding: '12px 6px', cursor: now === id ? 'default' : 'pointer', fontFamily: 'inherit',
+              border: now === id ? '2px solid #1A0A0A' : '2px solid #E5E7EB', background: now === id ? '#1A0A0A' : '#fff', color: now === id ? '#fff' : '#111827' }}>
+            <div style={{ fontSize: 15, fontWeight: 900 }}>{u.label}</div>
+            <div style={{ fontSize: 11.5, fontWeight: 600, marginTop: 2, opacity: 0.75 }}>{u.sub}</div>
+          </button>
+        ))}
       </div>
     </div>
   )
