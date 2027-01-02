@@ -24,9 +24,9 @@ const ControlDesk = lazyPage(() => import('../maestro/ControlDesk'), 'controldes
 const MaestroReports = lazyPage(() => import('../maestro/MaestroReports'), 'msreports')
 const BigScreen = lazyPage(() => import('../maestro/BigScreen'), 'bigscreen')
 
-// View-only screens (Control Desk screen, Kitchens screen, Host screen): signed in once, they stay
+// View-only screens (Control Desk screen, Kitchens screen, Host screen) and the Delivery screen: signed in once, they stay
 // signed in on that TV or monitor after a reload or a power cut, until signed out with their PIN
-const SCREEN_ROLES = ['screen_desk', 'screen_kitchens', 'screen_host']
+const SCREEN_ROLES = ['screen_desk', 'screen_kitchens', 'screen_host', 'screen_deliver']
 const SCREEN_KEY = 'ss_big_screen'
 function savedScreen() {
   try { const s = JSON.parse(localStorage.getItem(SCREEN_KEY) || 'null'); return s && SCREEN_ROLES.includes(s.role) ? s : null } catch { return null }

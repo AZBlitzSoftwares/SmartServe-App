@@ -748,3 +748,12 @@
 .ms.host .hkey{padding:14px 16px 0;font-size:13px;color:var(--slate);font-weight:600;display:flex;align-items:center;gap:7px}
 .ms.host .hkey i{padding:4px 8px}.ms.host .hkey i:nth-of-type(n+2){margin-left:10px}
 @media screen and (max-width:480px){.ms.host .hsum{font-size:13.5px;gap:4px 20px}.ms.host .hsum b{font-size:22px;margin:0 3px 0 9px}.ms.host .hgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:0 10px}.ms.host .hc{grid-template-columns:repeat(4,1fr)}.ms.host .appbar .s,.ms.host .brandmk .wm,.ms.host .brandsep{display:none}.ms.host .brandmk{margin-right:10px}}
+
+/* Delivery screen (v2.36): all kitchens' KOTs with search and Delivered */
+.ms.kd.dv .srch{flex:1 1 300px;max-width:520px}
+.ms.kd.dv .srch input{height:46px;font-size:17px}
+.ms.kd.dv .srch button{top:8px;width:30px;height:30px;font-size:14px}
+.ms.kd.dv .dvk{background:var(--kink);color:#fff;font-weight:800;font-size:calc(12px * var(--kz));border-radius:6px;padding:2px 8px;white-space:nowrap}
+.ms.kd.dv .dlv{padding:calc(14px * var(--kz));font-size:calc(18px * var(--kz))}
+.ms.kd.dv .dvf{margin-top:12px;color:var(--kink);font-size:16px;line-height:1.7}
+.ms.kd.dv .foot{padding-right:120px;min-height:38px;align-items:center;margin-top:4px}

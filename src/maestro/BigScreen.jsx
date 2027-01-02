@@ -3,7 +3,9 @@
      Control Desk screen  (role screen_desk)      the Control Desk, every action removed
      Kitchens screen      (role screen_kitchens)  every kitchen side by side
      Host screen          (role screen_host)      which tables and covers are vacant (tablet or phone)
-   Anyone around the screen may look; nobody can change anything from it. Signing out
+   and one that can do one thing:
+     Delivery screen      (role screen_deliver)   every kitchen's KOTs, with search and Delivered
+   Anyone around a view-only screen may look; nobody can change anything from it. Signing out
    needs the screen's own PIN, and the screen is kept awake while it is shown. */
 import { useEffect, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
@@ -11,10 +13,11 @@ import { serviceDates } from '../components/guest/deviceEntry'
 import ControlDesk from './ControlDesk'
 import KitchensScreen from './KitchensScreen'
 import HostScreen from './HostScreen'
+import DeliveryScreen from './DeliveryScreen'
 import './maestro.css'
 
-export const SCREEN_ROLES = ['screen_desk', 'screen_kitchens', 'screen_host']
-export const SCREEN_LABEL = { screen_desk: 'Control Desk screen', screen_kitchens: 'Kitchens screen', screen_host: 'Host screen' }
+export const SCREEN_ROLES = ['screen_desk', 'screen_kitchens', 'screen_host', 'screen_deliver']
+export const SCREEN_LABEL = { screen_desk: 'Control Desk screen', screen_kitchens: 'Kitchens screen', screen_host: 'Host screen', screen_deliver: 'Delivery screen' }
 
 export default function BigScreen({ user, event, onSignOut, backRef }) {
   const [ask, setAsk] = useState(false)
@@ -72,6 +75,8 @@ export default function BigScreen({ user, event, onSignOut, backRef }) {
         ? <KitchensScreen eventData={event} />
         : user.role === 'screen_host'
         ? <HostScreen eventData={event} />
+        : user.role === 'screen_deliver'
+        ? <DeliveryScreen eventData={event} user={user} />
         : <div className="ss-screen"><ControlDesk eventData={event} readOnly /></div>}
       <button className="ss-exit" title="Sign out (needs this screen's PIN)" onClick={() => { setAsk(true); setPin(''); setErr('') }}>⏻ Sign out</button>
       {ask && (

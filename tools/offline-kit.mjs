@@ -108,6 +108,7 @@ const LAUNCHERS = [
   ['5 Upload to Cloud', 'Upload to Cloud'],
   ['6 Open Desk', 'Open Desk'],
   ['7 Second USB Printer', 'Second USB Printer'],
+  ['8 Clear Test Orders', 'Clear Test Orders'],
 ]
 function launcher(src, ext) {
   let s = read('localmode', `${src}.${ext}`).toString('utf8')
@@ -179,6 +180,12 @@ AT THE VENUE
     again. If the laptop gets a new address during the event, devices on it
     find it again by themselves within a minute. KOT numbers jump by 100 on
     the laptop - that is expected.
+
+TEST FIRST, THEN START AT KOT 001 (Smart Serve Maestro)
+ - Test on the real event. Just before the first guest, stop all ordering,
+   double-click "8 Clear Test Orders" (the Local Server stays on) and type
+   CLEAR: every order of the event is removed and the KOT numbers start at
+   001. Menu, printers and sign-ins stay. NEVER during service.
 
 AFTER THE EVENT (with internet)
  8. Close the Local Server and Print Hub windows (Ctrl+C). With internet the
@@ -255,7 +262,7 @@ function kitEntries(os) {
   for (const f of fs.readdirSync(path.join(ROOT, 'db')).filter((x) => /^\d{4}-\d{2}-\d{2}_.+\.sql$/.test(x)).sort()) add(`files/db/${f}`, read('db', f))
   // the local server: only its program files (settings, data and packages are made on the laptop)
   const lm = path.join(ROOT, 'localmode')
-  const lmFiles = ['ss-local.mjs', 'package.json', 'package-lock.json', 'README.md', 'config.example.json', 'dev/standin-schema.sql',
+  const lmFiles = ['ss-local.mjs', 'clear-tests.mjs', 'package.json', 'package-lock.json', 'README.md', 'config.example.json', 'dev/standin-schema.sql',
     ...fs.readdirSync(path.join(lm, 'lib')).filter((f) => f.endsWith('.mjs')).sort().map((f) => `lib/${f}`)]
   for (const f of lmFiles) add(`files/localmode/${f}`, fs.readFileSync(path.join(lm, f)))
   add('files/localmode/config.json', JSON.stringify({ cloud: { url: CLOUD_URL, anonKey: ANON_KEY }, appUrl: APP_URL, port: 8080, openDesk: true, events: [] }, null, 2) + '\n')

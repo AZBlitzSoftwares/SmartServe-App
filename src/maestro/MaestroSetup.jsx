@@ -398,13 +398,15 @@ function Barkers({ ev, d, setD, onChanged, step }) {
    Kitchens screen (every kitchen's KOTs side by side) for big screens anyone may look at, and
    the Host screen (which tables and covers are vacant) for the host's tablet or phone. They
    sign in at /supervisor with the name and PIN set here; nothing on those screens can change
-   anything. Kept in supervisors with role screen_desk / screen_kitchens / screen_host. */
+   anything. Kept in supervisors with role screen_desk / screen_kitchens / screen_host.
+   The Delivery screen (screen_deliver) is the one that can: it marks KOTs Delivered. */
 const newPin = () => String(1000 + Math.floor(Math.random() * 9000))
 const nowMs = () => Date.now()
 const SCREENS = [
   { role: 'screen_desk', title: 'Control Desk screen', name: 'Desk Screen', what: 'every table, kitchen, printer and alert' },
   { role: 'screen_kitchens', title: 'Kitchens screen', name: 'Kitchen Screen', what: "every kitchen's KOTs side by side" },
   { role: 'screen_host', title: 'Host screen', name: 'Host', what: 'which tables and covers are vacant, for the host at the entrance (tablet or phone)' },
+  { role: 'screen_deliver', title: 'Delivery screen', name: 'Delivery', what: "every kitchen's KOTs in one list, with search and Delivered (several tablets can use it)" },
 ]
 function BigScreens({ ev, step }) {
   const [rows, setRows] = useState(null)
@@ -444,7 +446,7 @@ function BigScreens({ ev, step }) {
   return (
     <div className="card" id="ms-screens">
       <h3><Title step={step}>Big screens and host (view only)</Title> <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}><Saved at={saved} /><button className="btn btn-ghost" onClick={copy}>Copy sign-in list</button></span></h3>
-      <p className="sub">For TVs or monitors that anyone may look at: waiters, stewards, guests. Sign in at <b>{location.origin}/supervisor</b> with the name and PIN below. The screen shows everything and changes nothing; it stays signed in after a reload, and signing out needs its PIN. The <b>Host screen</b> is for the host's tablet: a cover shows as vacant again when the captain taps <b>Guest left</b>.</p>
+      <p className="sub">For TVs or monitors that anyone may look at: waiters, stewards, guests. Sign in at <b>{location.origin}/supervisor</b> with the name and PIN below. The screen shows everything and changes nothing; it stays signed in after a reload, and signing out needs its PIN. The <b>Host screen</b> is for the host's tablet: a cover shows as vacant again when the captain taps <b>Guest left</b>. Only the <b>Delivery screen</b> can change something: it marks KOTs Delivered.</p>
       {msg && <p style={{ color: msg.startsWith('Copied') ? 'var(--green)' : 'var(--red)', fontWeight: 700 }}>{msg}</p>}
       <table className="tbl">
         <thead><tr><th>Screen</th><th>Shows</th><th>Sign-in name</th><th>PIN</th><th /></tr></thead>

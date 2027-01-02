@@ -1622,6 +1622,7 @@ export default function EventManager({ onEventChange }) {
                       {sup.role === 'screen_desk' && <span style={{ fontSize:11, fontWeight:800, color:'#7C3AED', marginLeft:8 }}>Control Desk screen · view only</span>}
                       {sup.role === 'screen_kitchens' && <span style={{ fontSize:11, fontWeight:800, color:'#7C3AED', marginLeft:8 }}>Kitchens screen · view only</span>}
                       {sup.role === 'screen_host' && <span style={{ fontSize:11, fontWeight:800, color:'#7C3AED', marginLeft:8 }}>Host screen · view only</span>}
+                      {sup.role === 'screen_deliver' && <span style={{ fontSize:11, fontWeight:800, color:'#7C3AED', marginLeft:8 }}>Delivery screen · marks KOTs Delivered</span>}
                       {stationOfRole(sup.role) > 0 && <span style={{ fontSize:11, fontWeight:800, color:'#0F766E', marginLeft:8 }}>Operating station {stationOfRole(sup.role)} · its own KOTs only</span>}
                       <span style={{ fontSize:12, color:'#888', marginLeft:8 }}>PIN: {sup.pin}</span>
                       {sup.mobile && <span style={{ fontSize:12, color:'#888', marginLeft:8 }}>📞 {sup.mobile}</span>}
